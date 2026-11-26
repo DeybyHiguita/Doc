@@ -13,7 +13,7 @@
 
 ## Paso 1 — Backend: embeber los archivos
 
-`OpainCB.Infraestructure/OpainCB.Infraestructure.csproj`, agrega:
+`DOCCB.Infraestructure/DOCCB.Infraestructure.csproj`, agrega:
 
 ```xml
 <ItemGroup>
@@ -29,10 +29,10 @@
 
 ## Paso 3 — Application: DTO
 
-`OpainCB.Application/Features/DataLake/Application/DTOs/DataLakeTemplateFileDto.cs`
+`DOCCB.Application/Features/DataLake/Application/DTOs/DataLakeTemplateFileDto.cs`
 
 ```csharp
-namespace OpainCB.Application.Features.DataLake.Application.DTOs;
+namespace DOCCB.Application.Features.DataLake.Application.DTOs;
 
 public sealed record DataLakeTemplateFileDto(
     string Key,
@@ -46,9 +46,9 @@ public sealed record DataLakeTemplateFileDto(
 `.../Application/Interfaces/IDataLakeTemplateProvider.cs`
 
 ```csharp
-using OpainCB.Application.Features.DataLake.Application.DTOs;
+using DOCCB.Application.Features.DataLake.Application.DTOs;
 
-namespace OpainCB.Application.Features.DataLake.Application.Interfaces;
+namespace DOCCB.Application.Features.DataLake.Application.Interfaces;
 
 public interface IDataLakeTemplateProvider
 {
@@ -62,14 +62,14 @@ public interface IDataLakeTemplateProvider
 
 ## Paso 5 — Infraestructura: implementación
 
-`OpainCB.Infraestructure/Features/DataLake/Services/DataLakeTemplateProvider.cs`
+`DOCCB.Infraestructure/Features/DataLake/Services/DataLakeTemplateProvider.cs`
 
 ```csharp
 using System.Reflection;
-using OpainCB.Application.Features.DataLake.Application.DTOs;
-using OpainCB.Application.Features.DataLake.Application.Interfaces;
+using DOCCB.Application.Features.DataLake.Application.DTOs;
+using DOCCB.Application.Features.DataLake.Application.Interfaces;
 
-namespace OpainCB.Infraestructure.Features.DataLake.Services;
+namespace DOCCB.Infraestructure.Features.DataLake.Services;
 
 public sealed class DataLakeTemplateProvider : IDataLakeTemplateProvider
 {
