@@ -14,6 +14,8 @@ var requests = await _requestService.GetRequestsByUserEmailAsync(dto.Email, true
 
 Con `false`, el listado de certificados trae las solicitudes comunes (permisos, licencias) y no los certificados.
 
+Aplica además la sección 4.1 y 4.3 de [certificados-separar-solicitudes.md](certificados-separar-solicitudes.md): crea `hasCertificateHistory`, que usa la tabla de esta guía.
+
 ## 1. Cómo queda
 
 ```text
@@ -39,7 +41,7 @@ Además del estilo, cambia esto:
 
 | Cambio | Detalle |
 |---|---|
-| Botón "Ver historial" repetido | Hoy cada fila muestra dos, y el de ingresos y retenciones no debería tener ninguno. |
+| Botón "Ver historial" repetido | Hoy cada fila muestra dos. El laboral y el de ingresos y retenciones quedan sin ninguno. |
 | Documentos de cesantías | `updateFileFields` no se llama desde ninguna parte, así que hoy no aparecen. **Al conectarlo, vuelven a ser obligatorios.** |
 | Editar archivos | Carga los documentos del motivo y permite retroceder. |
 | Cambiar de tipo | Limpia el motivo y los documentos, para que no bloqueen el envío de otro certificado. |
@@ -610,7 +612,7 @@ import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 
 import { CertificateFacade } from '@features/certificates/application/certificate.fecade';
-import { Certificate } from '@features/certificates/domain/certificates';
+import { Certificate, hasCertificateHistory } from '@features/certificates/domain/certificates';
 import { JoyMascotComponent } from '@features/puntos-dorados/presentation/user/ui/joy-mascot/joy-mascot.component';
 import { HistorialState } from '@features/request/domain/request-state';
 import { ConstanValues } from '@shared/common/constant-values';
@@ -756,8 +758,9 @@ export class CertificateTable {
         detail: certificate.tipo === ConstanValues.CesantiasRequestName
           ? certificate.motivo
           : certificate.propositoCertificado,
-        // Ingresos y retenciones solo llega por correo: sin historial ni descarga.
+        // Ingresos y retenciones solo llega por correo: no se descarga.
         emailOnly: certificate.tipo === ConstanValues.IncomeWithholdingRequestName,
+        hasHistory: hasCertificateHistory(certificate.tipo),
         canEdit: certificate.estado === HistorialState.Pendiente || certificate.estado === HistorialState.Devuelta,
         canDelete: certificate.estado === HistorialState.Pendiente,
         download: downloadKind(certificate),
@@ -1034,7 +1037,8 @@ export class CertificateTable {
                             <i class="fa-solid fa-envelope-circle-check" aria-hidden="true"></i>
                             Enviado a tu correo
                           </span>
-                        } @else {
+                        }
+                        @if (row.hasHistory) {
                           <button type="button" class="rl-icon" title="Ver historial" aria-label="Ver historial"
                             (click)="openHistoryEvent.emit(row.certificate)">
                             <i class="fa-solid fa-eye" aria-hidden="true"></i>
@@ -1686,7 +1690,7 @@ Reutiliza los estilos de Nueva solicitud y agrega solo lo propio de certificados
 
 1. `ng build`.
 2. `/certificates` muestra solo certificados y cesantías (si ves permisos, revisa la sección 0).
-3. Cada fila tiene un solo "Ver historial"; ingresos y retenciones solo muestra "Enviado a tu correo".
+3. Cesantías tiene un solo "Ver historial"; el laboral y el de ingresos y retenciones, ninguno.
 4. Aprobados: cesantías y laboral se descargan.
 5. Eliminar una pendiente pide confirmación.
 6. En un certificado nuevo, las tres tarjetas cambian los campos y el panel de ayuda.
