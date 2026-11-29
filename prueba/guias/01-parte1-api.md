@@ -270,6 +270,11 @@ public static partial class ReglasPasajero
     public static string NormalizarNombre(string? valor)
     {
         var texto = (valor ?? string.Empty).Trim().Replace('’', '\'');
+        if (texto.Length > NombreMaximo * 4)
+        {
+            return string.Empty; // Ni se normaliza: con texto hostil muy largo es costosísimo.
+        }
+
         try
         {
             return texto.Normalize(NormalizationForm.FormC);
@@ -1826,11 +1831,13 @@ public sealed class TokenFijoHandler(
 
 public static class UsuarioActual
 {
-    // Un rol desconocido se trata como agente sin aerolínea: no puede operar ningún vuelo.
+    // La aerolínea solo se entrega al rol de agente: un rol desconocido no puede operar ningún vuelo.
     public static Usuario AUsuario(this ClaimsPrincipal principal) => new(
         principal.Identity?.Name ?? string.Empty,
         principal.IsInRole(Roles.Coordinador) ? Rol.Coordinador : Rol.AgenteAerolinea,
-        principal.FindFirstValue(TokenFijoHandler.ClaimAerolinea));
+        principal.IsInRole(Roles.AgenteAerolinea)
+            ? principal.FindFirstValue(TokenFijoHandler.ClaimAerolinea)
+            : null);
 }
 ```
 
@@ -1895,15 +1902,21 @@ public sealed class ManejadorExcepciones(ILogger<ManejadorExcepciones> registro)
 {
     public async ValueTask<bool> TryHandleAsync(HttpContext contexto, Exception error, CancellationToken cancelacion)
     {
+        // Error del cliente que detecta el servidor, como un cuerpo demasiado grande.
+        if (error is BadHttpRequestException peticion)
+        {
+            registro.LogWarning("Petición rechazada con estado {Estado}", peticion.StatusCode);
+            await RespuestasError.EscribirAsync(
+                contexto, peticion.StatusCode, "VALIDACION", "La petición no es válida.");
+            return true;
+        }
+
         // Solo el tipo y la traza: el mensaje de una excepción podría traer datos del pasajero.
         registro.LogError("Error no controlado {Tipo}\n{Traza}", error.GetType().FullName, error.StackTrace);
 
-        var estado = error is BadHttpRequestException peticion
-            ? peticion.StatusCode
-            : StatusCodes.Status500InternalServerError;
-
         await RespuestasError.EscribirAsync(
-            contexto, estado, "ERROR_INTERNO", "No pudimos atender la petición. Inténtalo de nuevo.");
+            contexto, StatusCodes.Status500InternalServerError, "ERROR_INTERNO",
+            "No pudimos atender la petición. Inténtalo de nuevo.");
 
         return true;
     }
@@ -2004,6 +2017,9 @@ using Microsoft.AspNetCore.Authorization;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Una solicitud válida pesa menos de 2 KB: no se aceptan cuerpos grandes.
+builder.WebHost.ConfigureKestrel(opciones => opciones.Limits.MaxRequestBodySize = 16 * 1024);
+
 // Núcleo: casos de uso.
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<RegistrarSolicitud>();
@@ -2041,8 +2057,9 @@ app.UseAuthorization();
 app.MapSolicitudes();
 
 // "dotnet run -- sembrar" borra la base local, la vuelve a sembrar con la hora actual y termina.
+// La base solo se prepara (o se borra) en desarrollo.
 var reiniciar = args.Contains("sembrar");
-if (reiniciar || app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment())
 {
     await app.Services.PrepararBaseDeDatosAsync(
         reiniciar, app.Configuration.GetValue("Semilla:SolicitudesAN8120", 0));
@@ -2643,7 +2660,9 @@ git commit -m "test(api): contrato, permisos, duplicados y privacidad"
 
 ## Paso 8. Medición de rendimiento
 
-**Qué hace:** mide el p95 contra los límites de la sección 6 con un servidor Kestrel real: consulta de 412 solicitudes (≤ 300 ms) y registro (≤ 400 ms), con 14 clientes **sin pausa** (peor que la operación real, una vez cada 5 s). Excluye el calentamiento.
+**Qué hace:** mide el p95 contra los límites de la sección 6 con un servidor Kestrel real y sin contar el calentamiento:
+- **Consulta** de 412 solicitudes (≤ 300 ms) con 14 clientes **sin pausa** (en operación es una vez cada 5 s).
+- **Registro** (≤ 400 ms) mientras las 14 tabletas consultan; cada una registra cada 0,5 s (10 veces el ritmo de consulta real).
 
 **Crear archivos** (ejecute una sola vez):
 
@@ -2663,6 +2682,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Asistencia.Tests.Api;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -2680,7 +2700,9 @@ public sealed class ColeccionRendimiento
 
 /// <summary>
 /// Sección 6: consulta de 412 solicitudes en p95 ≤ 300 ms con 14 tabletas; registro en p95 ≤ 400 ms.
-/// Peor caso: las 14 piden sin pausa (en operación es una vez cada 5 s). Usa Kestrel real en esta máquina.
+/// Usa un servidor Kestrel real en esta máquina y no mide el calentamiento.
+/// Consulta: las 14 piden sin pausa (en operación es una vez cada 5 s).
+/// Registro: las 14 consultan y registran cada 0,5 s (10 veces el ritmo de consulta real).
 /// </summary>
 [Collection(ColeccionRendimiento.Nombre)]
 [Trait("Categoria", "Rendimiento")]
@@ -2694,7 +2716,12 @@ public sealed class RendimientoTests(ITestOutputHelper salida)
     {
         using var api = new ApiFactory { SolicitudesSinteticas = 412 };
         using var navegador = Iniciar(api);
-        await navegador.GetByteArrayAsync(Ruta); // calentamiento
+        // Calentamiento (no se mide): compila el código y prepara los hilos para 14 peticiones a la vez.
+        await Medir(Tabletas, repeticiones: 2, async (_, _) => await navegador.GetByteArrayAsync(Ruta));
+        using (var lista = JsonDocument.Parse(await navegador.GetByteArrayAsync(Ruta)))
+        {
+            Assert.Equal(412, lista.RootElement.GetProperty("elementos").GetArrayLength());
+        }
 
         var tiempos = await Medir(Tabletas, repeticiones: 20, async (_, _) =>
             await navegador.GetByteArrayAsync(Ruta));
@@ -2706,10 +2733,11 @@ public sealed class RendimientoTests(ITestOutputHelper salida)
     }
 
     [Fact]
-    public async Task El_registro_cumple_el_p95()
+    public async Task El_registro_cumple_el_p95_mientras_las_tabletas_consultan()
     {
         using var api = new ApiFactory { SolicitudesSinteticas = 412 };
         using var navegador = Iniciar(api);
+        var ritmo = TimeSpan.FromMilliseconds(500);
 
         async Task Registrar(int tableta, int i)
         {
@@ -2729,13 +2757,37 @@ public sealed class RendimientoTests(ITestOutputHelper salida)
             Assert.Equal(HttpStatusCode.Created, respuesta.StatusCode);
         }
 
-        // Calentamiento (no se mide): la primera petición paga la compilación del código.
+        // Calentamiento (no se mide): una tanda de registros y de consultas.
         await Medir(Tabletas, repeticiones: 1, (tableta, _) => Registrar(tableta, 99));
+        await Medir(Tabletas, repeticiones: 1, async (_, _) => await navegador.GetByteArrayAsync(Ruta));
 
-        var tiempos = await Medir(Tabletas, repeticiones: 10, Registrar);
+        using var fin = new CancellationTokenSource();
+        var consultas = Task.WhenAll(Enumerable.Range(0, Tabletas)
+            .Select(tableta => Consultar(navegador, ritmo * tableta / Tabletas, ritmo, fin.Token)));
 
-        Informar("POST de registro", tiempos, "documentos distintos");
+        var tiempos = await Medir(Tabletas, repeticiones: 10, Registrar, ritmo);
+
+        await fin.CancelAsync();
+        await consultas;
+        Informar("POST de registro", tiempos, "con las 14 tabletas consultando");
         Assert.True(Percentil(tiempos, 0.95) <= 400, "El p95 del registro supera 400 ms.");
+    }
+
+    private static async Task Consultar(HttpClient navegador, TimeSpan desfase, TimeSpan ritmo, CancellationToken fin)
+    {
+        try
+        {
+            await Task.Delay(desfase, fin);
+            while (!fin.IsCancellationRequested)
+            {
+                await navegador.GetByteArrayAsync(Ruta, fin);
+                await Task.Delay(ritmo, fin);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Terminó la medición.
+        }
     }
 
     private static HttpClient Iniciar(ApiFactory api)
@@ -2772,16 +2824,23 @@ public sealed class RendimientoTests(ITestOutputHelper salida)
         return (await cliente.GetByteArrayAsync(Ruta)).Length;
     }
 
-    private static async Task<double[]> Medir(int concurrencia, int repeticiones, Func<int, int, Task> operacion)
+    // Cada tableta repite la operación; con ritmo, empiezan escalonadas y esperan entre una y otra.
+    private static async Task<double[]> Medir(
+        int concurrencia,
+        int repeticiones,
+        Func<int, int, Task> operacion,
+        TimeSpan ritmo = default)
     {
         var tiempos = new ConcurrentBag<double>();
         await Task.WhenAll(Enumerable.Range(0, concurrencia).Select(async tableta =>
         {
+            await Task.Delay(ritmo * tableta / concurrencia);
             for (var i = 0; i < repeticiones; i++)
             {
                 var cronometro = Stopwatch.StartNew();
                 await operacion(tableta, i);
                 tiempos.Add(cronometro.Elapsed.TotalMilliseconds);
+                await Task.Delay(ritmo);
             }
         }));
 
@@ -2804,7 +2863,7 @@ public sealed class RendimientoTests(ITestOutputHelper salida)
 dotnet test -c Release --filter Categoria=Rendimiento --logger "console;verbosity=detailed"
 ```
 
-Pasan las 2 mediciones. **Anote en `DECISIONES.md` (D-15) los dos p95 de su equipo** (en la prueba previa: 23–57 ms la consulta y 21–53 ms el registro). Si Windows pregunta por el firewall, permita el acceso.
+Pasan las 2 mediciones. **Anote en `DECISIONES.md` (D-15) los dos p95 de su equipo** (en la prueba previa: menos de 110 ms la consulta y de 20 ms el registro). Si Windows pregunta por el firewall, permita el acceso.
 
 ```powershell
 git add .
@@ -2898,6 +2957,7 @@ Errores: `{"codigo": "...", "mensaje": "...", "campos": [{"campo": "pasajero.num
 | 403 | `SIN_PERMISO` | el coordinador registra, o el vuelo es de otra aerolínea |
 | 404 | `VUELO_NO_EXISTE` | |
 | 409 | `SOLICITUD_DUPLICADA` | ya existe ese pasajero y servicio en el vuelo, con datos distintos (extensión) |
+| 413 | `VALIDACION` | cuerpo de más de 16 KB |
 | 422 | `VUELO_CERRADO` | el vuelo salió |
 | 500 | `ERROR_INTERNO` | sin detalles internos (extensión) |
 
