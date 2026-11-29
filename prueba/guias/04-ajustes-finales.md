@@ -205,7 +205,7 @@ git commit -m "feat(web): paleta de colores, aviso de sesion vencida y huella de
 
 ## Paso 2. Decisiones
 
-Copie de nuevo el `DECISIONES.md` que le entregué (cambió la paleta en D-20 y se agregaron D-23 a D-29). Complete:
+Copie de nuevo el `DECISIONES.md` que le entregué (paleta en D-20, limitaciones de SQLite en D-05, decisiones D-23 a D-39 y la sección «Para llevarlo a producción»). Complete:
 
 - Las **3 horas** de la primera línea.
 - Sus **p95** en D-15.

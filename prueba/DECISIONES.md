@@ -79,6 +79,20 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
 - **Consecuencias y trade-offs:** para varias instancias hay que pasar a un servidor de base de datos y generar sus migraciones.
 - **Dónde se ve:** `Infrastructure/Persistencia`.
 
+**Limitaciones de SQLite que acepto**
+
+| Limitación | Cómo afecta | Al pasar a producción |
+|---|---|---|
+| Un solo escritor a la vez (con WAL se puede leer mientras tanto) | Los registros hacen fila (D-14) | Servidor de base de datos |
+| La base es un archivo local | Una sola instancia de la API; no conviene compartirlo por red | Base en un servidor compartido |
+| No hace cumplir el largo de los textos | La validación de la aplicación es la barrera | Tipos con largo real en el motor nuevo |
+| Sin tipo de fecha con zona; EF no ordena ni compara `DateTimeOffset` | Los instantes se guardan como número | Tipo nativo (`datetimeoffset` o `timestamptz`) |
+| Sin usuarios, permisos ni cifrado propios | Solo la protegen los permisos del archivo | Cuentas con mínimo privilegio y cifrado |
+| Copiar el archivo en uso puede dejar un respaldo inconsistente | El corte no hace respaldos | Respaldos del motor y restauración probada |
+| EF reconstruye la tabla en varios cambios de columnas o claves | Migraciones más delicadas | Migraciones propias del motor nuevo |
+
+Al cambiar de motor se tocan el proveedor, las migraciones, el código de error de unicidad (2067 en SQLite; 2601 o 2627 en SQL Server), el turno de escritura y el conversor de fechas. El dominio y los casos de uso no cambian.
+
 ### D-06 Cuatro proyectos más uno de pruebas
 - **Tema:** arquitectura
 - **Contexto:** que la hexagonal se cumpla y no solo se declare.
@@ -362,6 +376,123 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
 - **Consecuencias y trade-offs:** cada fallo nuevo debe agregarse al mapeo.
 - **Dónde se ve:** `Resultado.cs`, `RespuestasError.cs`.
 
+### D-30 Código y contrato en español
+- **Tema:** otro
+- **Contexto:** el contrato, el glosario y la operación están en español (`pasajero`, `codigoServicio`, `VUELO_CERRADO`).
+- **Alternativas consideradas:**
+  - **Todo en inglés.** A favor: convención extendida. En contra: habría que traducir cada término del contrato y del negocio.
+  - **Negocio en español y términos técnicos en inglés.** A favor: el código usa las mismas palabras que el enunciado. En contra: se mezclan dos idiomas.
+- **Decisión:** negocio, pruebas, comentarios y documentos en español; nombres de las capas (`Domain`, `Application`, `Infrastructure`, `Api`) y términos del framework en inglés; identificadores sin tildes ni ñ (`Acompanante`, `Salio`).
+- **Por qué:** un solo vocabulario entre negocio, contrato y código evita errores de traducción y es fácil de explicar.
+- **Consecuencias y trade-offs:** con un equipo de varios idiomas habría que pasar a inglés.
+- **Dónde se ve:** `SolicitudAsistencia.cs`, `RegistrarSolicitud.cs`, `validacion.ts`.
+
+### D-31 Cómo se declaran las entidades
+- **Tema:** diseño
+- **Contexto:** se piden dos entidades, `Vuelo` y `SolicitudAsistencia`, con reglas que no deben saltarse.
+- **Alternativas consideradas:**
+  - **Propiedades públicas de escritura.** A favor: rápido. En contra: cualquier código puede dejar estados inválidos.
+  - **Objetos de valor para todo (documento, nombre, identificadores).** A favor: más seguridad de tipos. En contra: mucho código para este corte.
+  - **Escritura privada y un método de creación.** A favor: las reglas quedan en el dominio. En contra: EF necesita un constructor privado.
+- **Decisión:** clases `sealed` con `private set` y constructor privado para EF. Una solicitud se crea con `SolicitudAsistencia.Registrar`, que rechaza vuelos cerrados y calcula el estado. `DatosSolicitud` es un `record` con los datos que la aplicación ya validó. Sin atributos de EF (el mapeo está en `Infrastructure`), sin propiedades de navegación (solo `VueloId`) y sin clase base.
+- **Por qué:** el dominio no depende de la base de datos, y el vuelo cerrado y las 48 h se aplican siempre.
+- **Consecuencias y trade-offs:** la validación de campos vive en la aplicación; para producción faltan datos de auditoría.
+- **Dónde se ve:** `Domain/Vuelos/Vuelo.cs`, `Domain/Solicitudes/SolicitudAsistencia.cs`, `Configuraciones.cs`.
+
+### D-32 Un puerto por necesidad
+- **Tema:** patrón
+- **Contexto:** la aplicación busca vuelos y solicitudes y guarda sin duplicar.
+- **Alternativas consideradas:**
+  - **Repositorio genérico con unidad de trabajo.** A favor: reutilizable en muchos módulos. En contra: métodos que no se usan.
+  - **`DbContext` en los casos de uso.** A favor: menos código. En contra: la aplicación dependería de EF.
+  - **Puertos específicos.** A favor: dicen justo lo que se necesita (`IntentarAgregarAsync`). En contra: un método nuevo por cada consulta.
+- **Decisión:** `IVueloRepositorio` e `ISolicitudRepositorio`.
+- **Por qué:** con dos entidades son pocos métodos y el detalle de la base queda en el adaptador.
+- **Consecuencias y trade-offs:** si crecen mucho, revisar un repositorio genérico.
+- **Dónde se ve:** `Application/Puertos`.
+
+### D-33 EF Core para acceder a los datos
+- **Tema:** datos
+- **Contexto:** hay que guardar y consultar con poco código y poder cambiar de motor.
+- **Alternativas consideradas:**
+  - **Dapper.** A favor: ligero y control del SQL. En contra: migraciones y parte del mapeo a mano.
+  - **ADO.NET.** A favor: sin dependencias extra. En contra: mucho código repetitivo.
+  - **EF Core.** A favor: migraciones, mapeo y consultas tipadas. En contra: hay que cuidar el seguimiento de entidades.
+- **Decisión:** EF Core 10; las lecturas usan `AsNoTracking`.
+- **Por qué:** migraciones y cambio de motor con poco código, con el p95 dentro del límite.
+- **Consecuencias y trade-offs:** SQL generado que conviene revisar si crece el volumen.
+- **Dónde se ve:** `Infrastructure/Persistencia`.
+
+### D-34 Tiempos de vida en la inyección de dependencias
+- **Tema:** patrón
+- **Contexto:** `DbContext` no es seguro entre hilos y el turno de escritura debe ser uno solo.
+- **Alternativas consideradas:**
+  - **Todo único (`Singleton`).** A favor: menos objetos. En contra: compartiría el `DbContext` entre peticiones.
+  - **Todo nuevo en cada uso (`Transient`).** A favor: sin estado compartido. En contra: el turno de escritura no serviría.
+  - **Por petición, con excepciones únicas.** A favor: cada petición aislada. En contra: hay que elegir bien cada registro.
+- **Decisión:** `DbContext`, repositorios y casos de uso por petición (`Scoped`); reloj y turno de escritura únicos (`Singleton`).
+- **Por qué:** es lo seguro para la base y lo que hace funcionar el turno.
+- **Consecuencias y trade-offs:** un servicio único no puede depender de uno por petición.
+- **Dónde se ve:** `Program.cs`, `RegistroInfraestructura.cs`.
+
+### D-35 xUnit con sus propias aserciones
+- **Tema:** pruebas
+- **Contexto:** pruebas del servidor con un solo comando.
+- **Alternativas consideradas:**
+  - **NUnit o MSTest.** A favor: conocidos. En contra: no aportan algo que este corte necesite.
+  - **xUnit con FluentAssertions.** A favor: aserciones expresivas. En contra: la versión 8 exige licencia de pago para uso comercial.
+  - **xUnit solo.** A favor: plantilla incluida y una instancia por prueba. En contra: mensajes de error más simples.
+- **Decisión:** xUnit con sus aserciones.
+- **Por qué:** sin dependencias ni licencias extra.
+- **Consecuencias y trade-offs:** los mensajes de fallo son más básicos.
+- **Dónde se ve:** `tests/Asistencia.Tests`.
+
+### D-36 Un solo comando con npm
+- **Tema:** operación
+- **Contexto:** la entrega pide ejecutar todas las pruebas con un comando.
+- **Alternativas consideradas:**
+  - **Script de PowerShell.** A favor: natural en Windows. En contra: no corre igual en otros sistemas.
+  - **Makefile.** A favor: común en Linux y macOS. En contra: no viene en Windows.
+  - **`npm test` en la raíz.** A favor: funciona en cualquier sistema. En contra: exige Node también para las pruebas del servidor.
+- **Decisión:** `package.json` en la raíz: `dotnet test && npm --prefix web test`.
+- **Por qué:** Node ya es requisito por Angular.
+- **Consecuencias y trade-offs:** si fallan las del servidor, las del cliente no se ejecutan.
+- **Dónde se ve:** `package.json`, `README.md`.
+
+### D-37 Estructura del cliente
+- **Tema:** diseño
+- **Contexto:** una sola pantalla con formulario y lista.
+- **Alternativas consideradas:**
+  - **Capas por carpetas como en el servidor.** A favor: preparada para crecer. En contra: mucha ceremonia para una pantalla.
+  - **Carpetas por funcionalidad.** A favor: ordena varias pantallas. En contra: aquí solo hay una.
+  - **Una carpeta con un archivo por responsabilidad.** A favor: se recorre rápido. En contra: no escala.
+- **Decisión:** en `app/`: modelo, validación, borrador, sesión, API, formulario y lista, cada uno en su archivo.
+- **Por qué:** se entiende y se explica en pocos minutos.
+- **Consecuencias y trade-offs:** con más pantallas habría que separar por funcionalidad.
+- **Dónde se ve:** `web/src/app`.
+
+### D-38 Commits pequeños por paso
+- **Tema:** proceso
+- **Contexto:** la historia de commits se revisa.
+- **Alternativas consideradas:**
+  - **Un commit al final.** A favor: sin pausas. En contra: no muestra cómo se construyó.
+  - **Un commit por paso comprobado.** A favor: historia legible y fácil de revertir. En contra: más interrupciones.
+- **Decisión:** un commit por paso, con prefijos `chore`, `feat`, `test` y `docs`.
+- **Por qué:** muestra el avance de adentro hacia afuera.
+- **Consecuencias y trade-offs:** algunos pasos agrupan varios archivos.
+- **Dónde se ve:** `git log`.
+
+### D-39 Corte de prueba, no listo para producción
+- **Tema:** operación
+- **Contexto:** se pide un primer corte en 120 minutos; no se espera nube ni autenticación real.
+- **Alternativas consideradas:**
+  - **Prepararlo para producción.** A favor: publicable. En contra: no cabe en el tiempo ni se pide.
+  - **Corte de prueba con los límites declarados.** A favor: cumple lo pedido y deja claro lo pendiente. En contra: no debe publicarse así.
+- **Decisión:** corte de prueba; lo pendiente está en «Para llevarlo a producción».
+- **Por qué:** lo que se evalúa es un primer corte vertical.
+- **Consecuencias y trade-offs:** antes de usarlo con datos reales hay trabajo pendiente.
+- **Dónde se ve:** sección final de este documento.
+
 ## Lo que dejé fuera y por qué
 
 - Cifrado en reposo: gestión de claves (D-12).
@@ -378,3 +509,20 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
 3. Métricas y alertas (p95, errores, reinicios) y límite de peticiones.
 4. ETag para la consulta y servidor de base de datos para varias instancias.
 5. Datos del vuelo en la consulta para avisar antes de enviar si está cerrado o fuera de plazo.
+
+## Para llevarlo a producción
+
+| Área | Hoy | Antes de producción |
+|---|---|---|
+| Acceso | Dos tokens fijos en la configuración | Proveedor de identidad (OpenID Connect, JWT), vencimiento y roles reales |
+| Base de datos | SQLite en un archivo (D-05) | Servidor de base de datos, migraciones en el despliegue y respaldos probados |
+| Escalado | Una instancia y turno de escritura | Varias instancias con balanceador, sin turno y con el mismo índice único |
+| Seguridad | HTTP local | HTTPS, gestor de secretos, límite de peticiones, cabeceras de seguridad y revisión de dependencias |
+| Datos personales (Ley 1581) | Enmascarado y registros sin datos | Autorización del titular (explícita para datos de salud), cifrado, tiempos de conservación y borrado, auditoría de accesos |
+| Monitoreo | Registros básicos | Métricas de p95, errores y memoria, alertas y verificación de salud |
+| Vuelos | Datos de ejemplo con horas relativas | Fuente real de vuelos e identificación por fecha |
+| Funciones | Registrar y consultar | Cancelar y corregir, aviso al centro de asistencia e integración de la mensajería |
+| Pantalla | Servidor de desarrollo con proxy | Compilación publicada en el mismo origen, cierre por inactividad y *service worker* si debe abrir sin red |
+| Calidad | Pruebas locales | Integración continua, pruebas en navegadores y tabletas reales y carga en el ambiente final |
+| Operación | Comandos manuales | Contenedor o servicio, despliegue automatizado, reversión y plan de incidentes |
+
