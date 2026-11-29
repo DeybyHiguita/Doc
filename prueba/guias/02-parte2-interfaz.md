@@ -222,7 +222,7 @@ git commit -m "feat(web): contrato y validacion compartida con el servidor"
 
 **Qué hace y por qué:**
 - **Signal Forms** (estable en Angular 22) con una sola función de reglas; los errores de la API se muestran junto a su campo.
-- **Borrador en `sessionStorage`:** sobrevive a recargas sin quedar persistente en la tableta; se borra al guardar, descartar, cerrar turno y a los 30 min sin cambios.
+- **Borrador en `sessionStorage`:** sobrevive a recargas sin quedar persistente en la tableta; se borra al guardar, descartar y cerrar turno; si tiene más de 30 min se descarta al volver a leerlo.
 - **Sin duplicados:** no hay dos envíos a la vez, y el reintento es seguro porque la API reconoce el reenvío. Con fallo de red el mensaje dice que **no se sabe** si se guardó (el piloto decía «No se pudo guardar» aunque sí se había guardado, líneas 19–22).
 - Datos personales: `autocomplete="off"` y `spellcheck="false"` (el navegador no los guarda ni los envía a correctores en línea).
 
@@ -248,8 +248,8 @@ export const VIGENCIA_BORRADOR_MS = 30 * 60 * 1000;
 
 /**
  * Conserva lo digitado si se recarga la pestaña o se cae la red, sin guardarlo de forma persistente:
- * sessionStorage solo vive en la pestaña y se borra al guardar, al descartar, al cerrar el turno
- * y tras 30 minutos sin cambios (tabletas compartidas).
+ * sessionStorage solo vive en la pestaña y se borra al guardar, al descartar y al cerrar el turno.
+ * Un borrador de más de 30 minutos se descarta al volver a leerlo (tabletas compartidas).
  */
 @Service()
 export class Borradores {

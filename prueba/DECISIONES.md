@@ -178,7 +178,7 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
   - **Dejar que las escrituras compitan.** A favor: sin código. En contra: con 14 registros simultáneos se midió p95 de 157–306 ms con picos de 1 s (reintentos del proveedor).
   - **Turno de escritura en el adaptador.** A favor: en la misma prueba, p95 de 21–53 ms. En contra: vale para una sola instancia.
 - **Decisión:** un semáforo alrededor del guardado.
-- **Por qué:** lo decidió la medición. No bajé la durabilidad (`synchronous=NORMAL`) porque perder un registro confirmado es justo el problema del negocio.
+- **Por qué:** lo decidió la medición (hecha durante el desarrollo con un asistente de IA; se repite quitando las dos líneas del semáforo). No bajé la durabilidad (`synchronous=NORMAL`) porque perder un registro confirmado es justo el problema del negocio.
 - **Consecuencias y trade-offs:** con disco lento y 14 registros sin pausa se llegó a p95 750 ms: riesgo para `RIESGOS.md`.
 - **Dónde se ve:** `TurnoDeEscritura.cs`.
 
@@ -201,7 +201,7 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
   - **Solo memoria.** A favor: nada queda guardado. En contra: se pierde al recargar.
   - **`localStorage` / IndexedDB.** A favor: sobrevive a todo. En contra: persiste en el dispositivo.
   - **`sessionStorage` con controles.** A favor: sobrevive a la recarga y muere con la pestaña. En contra: el navegador puede restaurarlo al reabrir la sesión.
-- **Decisión:** `sessionStorage` por vuelo; se borra al guardar, al descartar, al cerrar turno, al cambiar de usuario y tras 30 min sin cambios.
+- **Decisión:** `sessionStorage` por vuelo; se borra al guardar, al descartar, al cerrar turno y al cambiar de usuario; si lleva más de 30 min sin cambios se descarta al volver a leerlo (recarga o cambio de vuelo).
 - **Por qué:** cumple conservar sin almacenamiento de larga vida (S-09).
 - **Consecuencias y trade-offs:** la restauración de sesión es un riesgo residual.
 - **Dónde se ve:** `borradores.ts`, `sesion.ts`.
@@ -213,7 +213,7 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
   - **Token fijo en el código del cliente.** A favor: sin paso extra. En contra: secreto dentro del paquete y un solo usuario.
   - **Campo de token con sesión en la pestaña.** A favor: simula el turno. En contra: hay que escribirlo.
   - **Reintento automático del registro.** A favor: menos pasos. En contra: puede amplificar la carga.
-- **Decisión:** campo de token en `sessionStorage`, interceptor solo para `/api/`, límite de 10 s y reintento manual con el mensaje «No sabemos si se guardó».
+- **Decisión:** campo de token en `sessionStorage`, interceptor solo para `/api/`, límite de 10 s y reintento manual con el mensaje «No sabemos si se guardó». Del dueño del turno solo se guarda una huella; ante un 401 se avisa y se pide el token sin perder lo digitado.
 - **Por qué:** el reintento es seguro (D-08) y el mensaje no miente.
 - **Consecuencias y trade-offs:** el agente decide cuándo reintentar.
 - **Dónde se ve:** `sesion.ts`, `solicitudes-api.ts`, `formulario-solicitud.ts`.
@@ -239,7 +239,7 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
 - **Decisión:** 5 s después de terminar la anterior, espera creciente con variación ante fallos (máximo 30 s), nada con la pestaña oculta, botón para pausar; un fallo no borra la lista.
 - **Por qué:** evita por diseño la causa del incidente y cumple WCAG 2.2.2.
 - **Consecuencias y trade-offs:** hasta 5 s de retraso.
-- **Dónde se ve:** `lista-solicitudes.ts`.
+- **Dónde se ve:** `lista-solicitudes.ts` y `lista-solicitudes.spec.ts`.
 
 ### D-20 HTML nativo y CSS propio
 - **Tema:** diseño
@@ -247,7 +247,7 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
 - **Alternativas consideradas:**
   - **Angular Material.** A favor: componentes accesibles. En contra: peso y estilos que aprender y revisar.
   - **HTML nativo.** A favor: accesible de base y poco código. En contra: estilo básico.
-- **Decisión:** controles nativos, foco visible, objetivos de 44 px y tabla semántica con todas las filas.
+- **Decisión:** controles nativos, foco visible, objetivos de 44 px y tabla semántica con todas las filas. Paleta crema `#FFEFD2`, turquesa `#6AB0AF`, coral `#F5A89A` y amarillo `#FFF2A5` como fondos con texto oscuro; para texto de color, bordes y foco, tonos oscuros, porque los de la paleta no dan contraste AA sobre fondo claro.
 - **Por qué:** menor riesgo de accesibilidad en el tiempo disponible.
 - **Consecuencias y trade-offs:** sin diseño de alta fidelidad (no se pedía).
 - **Dónde se ve:** `styles.css`, plantillas.
@@ -258,10 +258,109 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
 - **Alternativas consideradas:**
   - **Playwright + axe.** A favor: navegador real, incluye contraste. En contra: descargar navegadores y más tiempo.
   - **Vitest (por defecto) + axe-core.** A favor: rápido, sin descargas. En contra: sin colores ni diseño real.
-- **Decisión:** Vitest con axe (reglas WCAG 2.2 AA, sin contraste) y revisión manual en el navegador.
+- **Decisión:** Vitest con axe (reglas WCAG 2.2 AA, sin contraste); lo que axe no cubre se revisa a mano en el navegador (resultado en D-22).
 - **Por qué:** cubre lo automatizable dentro del tiempo.
 - **Consecuencias y trade-offs:** contraste, tamaños y lector de pantalla se revisan a mano.
 - **Dónde se ve:** `web/src/app/*.spec.ts`.
+
+### D-22 Alcance de las pruebas
+- **Tema:** pruebas
+- **Contexto:** la sección 7 pide decir qué se probó, qué no y por qué, con un tiempo de 120 minutos.
+- **Alternativas consideradas:**
+  - **Pruebas de extremo a extremo en tres navegadores.** A favor: cubren la integración real. En contra: no caben en el tiempo.
+  - **Pruebas por capa ligadas a cada regla y a cada causa del incidente.** A favor: rápidas y deterministas. En contra: no usan navegador ni red reales.
+- **Decisión:** pruebas por capa (63 del servidor y 37 del cliente).
+- **Por qué:** cada prueba responde a un requisito o a una falla que ya ocurrió.
+- **Consecuencias y trade-offs:** lo no automatizado se revisa a mano (tabla).
+- **Dónde se ve:** `tests/` y `web/src/app/*.spec.ts`.
+
+| Probado automáticamente | No probado y por qué |
+|---|---|
+| Plazo de 48 h (bordes y AN4518), en el servidor | Chrome, Edge, Firefox y tabletas reales: sin tiempo para Playwright |
+| Validación de campos: los mismos 28 casos en las dos capas | Contraste, tamaños y lector de pantalla: a mano (jsdom no calcula colores) |
+| Permisos, códigos de error, vuelo cerrado, reenvíos y 10 envíos simultáneos, registros sin datos personales | Wifi real, HTTPS y varias instancias: no hay ambiente |
+| p95 de consulta y registro con 14 clientes | Cierre por inactividad y restauración de sesión del navegador: no implementado / depende de la tableta |
+| Borrador tras recargar, error de red, errores junto al campo, actualización sin solapar y con espera creciente, axe | Mover el foco al iniciar o cerrar turno: no implementado |
+
+**Revisión manual en navegador:** ___ (qué se revisó y en cuáles, o «no alcancé»).
+
+### D-23 Hora de Colombia en la respuesta
+- **Tema:** datos
+- **Contexto:** el servidor corre en UTC y el aeropuerto opera en UTC-5.
+- **Alternativas consideradas:**
+  - **Devolver UTC y convertir en el cliente.** A favor: una sola zona en la API. En contra: cada consumidor debe convertir.
+  - **Guardar en UTC y responder con -05:00.** A favor: se lee en hora local y sigue siendo ISO 8601. En contra: desfase fijo en el código.
+- **Decisión:** UTC en la base, `TimeProvider` para el reloj, respuestas y semilla en -05:00; la pantalla formatea con -05:00.
+- **Por qué:** Colombia no tiene horario de verano y el desfase fijo funciona igual en Windows y Linux.
+- **Consecuencias y trade-offs:** otro aeropuerto con otra zona exigiría parametrizarlo.
+- **Dónde se ve:** `HoraColombia.cs`, `Contratos.cs`, `Semilla.cs`.
+
+### D-24 Identificador SA-n y orden de la lista
+- **Tema:** diseño
+- **Contexto:** el contrato pide un `id` con forma `SA-...`.
+- **Alternativas consideradas:**
+  - **GUID.** A favor: no se puede adivinar. En contra: difícil de dictar en operación.
+  - **Consecutivo con prefijo.** A favor: corto y ordenable. En contra: se puede adivinar.
+- **Decisión:** `SA-` más el consecutivo de la base; la lista muestra primero lo más reciente.
+- **Por qué:** se lee y se dicta fácil; los permisos por aerolínea protegen el acceso.
+- **Consecuencias y trade-offs:** toda operación futura por `id` debe validar vuelo y aerolínea.
+- **Dónde se ve:** `SolicitudAsistencia.cs`, `SolicitudRepositorio.cs`.
+
+### D-25 Proxy de desarrollo en lugar de CORS
+- **Tema:** operación
+- **Contexto:** la pantalla (puerto 4200) llama a la API (puerto 5080).
+- **Alternativas consideradas:**
+  - **CORS en la API.** A favor: orígenes separados. En contra: configuración y peticiones previas adicionales.
+  - **Proxy de Angular en `/api`.** A favor: mismo origen y sin cambios en la API. En contra: solo sirve en desarrollo.
+- **Decisión:** proxy en desarrollo.
+- **Por qué:** evita abrir la API a otros orígenes.
+- **Consecuencias y trade-offs:** en producción se publica web y API detrás del mismo origen.
+- **Dónde se ve:** `web/proxy.conf.json`.
+
+### D-26 Vuelo digitado y recordado
+- **Tema:** diseño
+- **Contexto:** no se pide un endpoint para listar vuelos.
+- **Alternativas consideradas:**
+  - **Agregar `GET /vuelos`.** A favor: lista seleccionable. En contra: endpoint fuera del alcance.
+  - **Lista fija en el cliente.** A favor: sin escribir. En contra: duplica datos y envejece.
+  - **Campo de código.** A favor: respeta el contrato. En contra: el agente debe conocer el código.
+- **Decisión:** campo de código, recordado en `sessionStorage`.
+- **Por qué:** no amplía el contrato y sobrevive a la recarga.
+- **Consecuencias y trade-offs:** un vuelo inexistente o cerrado se avisa al consultar o al guardar.
+- **Dónde se ve:** `app.ts`.
+
+### D-27 Migraciones y semilla solo en desarrollo
+- **Tema:** operación
+- **Contexto:** debe arrancar con un comando y las horas de la semilla son relativas.
+- **Alternativas consideradas:**
+  - **`EnsureCreated`.** A favor: sin pasos. En contra: no permite evolucionar el esquema.
+  - **Migraciones y semilla al arrancar en desarrollo.** A favor: un comando y esquema versionado. En contra: producción necesita su propio paso.
+- **Decisión:** migrar y sembrar solo en desarrollo; `-- sembrar` reinicia la base local.
+- **Por qué:** evita que producción se modifique o borre sola.
+- **Consecuencias y trade-offs:** el despliegue debe aplicar las migraciones aparte.
+- **Dónde se ve:** `Program.cs`, `Semilla.cs`.
+
+### D-28 Compresión también en HTTPS
+- **Tema:** seguridad
+- **Contexto:** comprimir en HTTPS está desactivado por defecto por el ataque BREACH.
+- **Alternativas consideradas:**
+  - **Dejarla desactivada en HTTPS.** A favor: sin riesgo BREACH. En contra: 134 KB por consulta.
+  - **Activarla.** A favor: 20 KB por consulta. En contra: exige revisar el riesgo.
+- **Decisión:** activarla.
+- **Por qué:** el token viaja en un encabezado y no en cookies: otro sitio no puede provocar peticiones autenticadas.
+- **Consecuencias y trade-offs:** si la autenticación pasa a cookies, hay que revisarlo.
+- **Dónde se ve:** `Program.cs`.
+
+### D-29 Errores de negocio como resultado
+- **Tema:** patrón
+- **Contexto:** 403, 404, 409 y 422 son respuestas esperadas.
+- **Alternativas consideradas:**
+  - **Excepciones con un manejador.** A favor: menos código en los casos de uso. En contra: el flujo normal queda oculto.
+  - **`Resultado` y `Fallo`.** A favor: explícito y con un solo mapeo a HTTP. En contra: un tipo más.
+- **Decisión:** `Resultado<T>` en los casos de uso; las excepciones quedan para lo inesperado.
+- **Por qué:** se prueba y se extiende en un solo sitio.
+- **Consecuencias y trade-offs:** cada fallo nuevo debe agregarse al mapeo.
+- **Dónde se ve:** `Resultado.cs`, `RespuestasError.cs`.
 
 ## Lo que dejé fuera y por qué
 
