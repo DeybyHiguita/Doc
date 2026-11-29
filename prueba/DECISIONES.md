@@ -42,7 +42,7 @@ Inicio: <hora> · Fin de la Parte 1: <hora> · Fin: <hora>
 - **Decisión:** arquitectura hexagonal.
 - **Por qué:** permite cambiar la base de datos y agregar integraciones como adaptadores sin tocar las reglas.
 - **Consecuencias y trade-offs:** reglas que se prueban sin base de datos y puntos claros para extender; más código de estructura.
-- **Dónde se ve:** puertos en `Asistencia.Application/Puertos`; adaptadores en `Infrastructure` (salida) y `Api` (entrada).
+- **Dónde se ve:** puertos en `Asistencia.Application/Puertos`; adaptadores en `Infrastructure` (salida) y `Api` (entrada). En el cliente, D-37.
 
 ### D-03 Frontend en Angular 22 con componentes standalone
 - **Tema:** stack
@@ -148,7 +148,7 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Decisión:** función propia en C# y en TypeScript, probadas con `contratos/casos-validacion.json` (28 casos).
 - **Por qué:** si una capa cambia sola, una prueba falla.
 - **Consecuencias y trade-offs:** toda regla nueva se agrega en dos sitios y en el archivo.
-- **Dónde se ve:** `ValidadorSolicitud.cs`, `web/src/app/validacion.ts`.
+- **Dónde se ve:** `ValidadorSolicitud.cs`, `web/src/app/domain/validacion.ts`.
 
 ### D-11 Autenticación simulada con tokens fijos
 - **Tema:** seguridad
@@ -218,7 +218,7 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Decisión:** `sessionStorage` por vuelo; se borra al guardar, al descartar, al cerrar turno y al cambiar de usuario; si lleva más de 30 min sin cambios se descarta al volver a leerlo (recarga o cambio de vuelo).
 - **Por qué:** cumple conservar sin almacenamiento de larga vida (S-09).
 - **Consecuencias y trade-offs:** la restauración de sesión es un riesgo residual.
-- **Dónde se ve:** `borradores.ts`, `sesion.ts`.
+- **Dónde se ve:** `application/registro-solicitud.ts`, `infrastructure/navegador.ts`.
 
 ### D-17 Token escrito en pantalla y reintento manual
 - **Tema:** seguridad
@@ -230,7 +230,7 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Decisión:** campo de token en `sessionStorage`, interceptor solo para `/api/`, límite de 10 s y reintento manual con el mensaje «No sabemos si se guardó». Del dueño del turno solo se guarda una huella; ante un 401 se avisa y se pide el token sin perder lo digitado.
 - **Por qué:** el reintento es seguro (D-08) y el mensaje no miente.
 - **Consecuencias y trade-offs:** el agente decide cuándo reintentar.
-- **Dónde se ve:** `sesion.ts`, `solicitudes-api.ts`, `formulario-solicitud.ts`.
+- **Dónde se ve:** `application/turno.ts`, `infrastructure/solicitudes-http.ts`, `presentation/formulario-solicitud.ts`.
 
 ### D-18 Signal Forms
 - **Tema:** diseño
@@ -241,7 +241,7 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Decisión:** Signal Forms con `submission`; `submit` impide dos envíos a la vez.
 - **Por qué:** resuelve ambos requisitos con poco código.
 - **Consecuencias y trade-offs:** hay que conocer `form`, `validateTree` y `submit`.
-- **Dónde se ve:** `formulario-solicitud.ts`.
+- **Dónde se ve:** `presentation/formulario-solicitud.ts`.
 
 ### D-19 Actualización de la lista por consulta periódica resiliente
 - **Tema:** rendimiento
@@ -253,7 +253,7 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Decisión:** 5 s después de terminar la anterior, espera creciente con variación ante fallos (máximo 30 s), nada con la pestaña oculta, botón para pausar; un fallo no borra la lista.
 - **Por qué:** evita por diseño la causa del incidente y cumple WCAG 2.2.2.
 - **Consecuencias y trade-offs:** hasta 5 s de retraso.
-- **Dónde se ve:** `lista-solicitudes.ts` y `lista-solicitudes.spec.ts`.
+- **Dónde se ve:** `application/seguimiento-vuelo.ts` y `presentation/lista-solicitudes.spec.ts`.
 
 ### D-20 HTML nativo y CSS propio
 - **Tema:** diseño
@@ -275,7 +275,7 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Decisión:** Vitest con axe (reglas WCAG 2.2 AA, sin contraste); lo que axe no cubre se revisa a mano en el navegador (resultado en D-22).
 - **Por qué:** cubre lo automatizable dentro del tiempo.
 - **Consecuencias y trade-offs:** contraste, tamaños y lector de pantalla se revisan a mano.
-- **Dónde se ve:** `web/src/app/*.spec.ts`.
+- **Dónde se ve:** `web/src/app/**/*.spec.ts`.
 
 ### D-22 Alcance de las pruebas
 - **Tema:** pruebas
@@ -283,10 +283,10 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Alternativas consideradas:**
   - **Pruebas de extremo a extremo en tres navegadores.** A favor: cubren la integración real. En contra: no caben en el tiempo.
   - **Pruebas por capa ligadas a cada regla y a cada causa del incidente.** A favor: rápidas y deterministas. En contra: no usan navegador ni red reales.
-- **Decisión:** pruebas por capa (63 del servidor y 37 del cliente).
+- **Decisión:** pruebas por capa (63 del servidor y 40 del cliente).
 - **Por qué:** cada prueba responde a un requisito o a una falla que ya ocurrió.
 - **Consecuencias y trade-offs:** lo no automatizado se revisa a mano (tabla).
-- **Dónde se ve:** `tests/` y `web/src/app/*.spec.ts`.
+- **Dónde se ve:** `tests/` y `web/src/app/**/*.spec.ts`.
 
 | Probado automáticamente | No probado y por qué |
 |---|---|
@@ -294,7 +294,7 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 | Validación de campos: los mismos 28 casos en las dos capas | Contraste, tamaños y lector de pantalla: a mano (jsdom no calcula colores) |
 | Permisos, códigos de error, vuelo cerrado, reenvíos y 10 envíos simultáneos, registros sin datos personales | Wifi real, HTTPS y varias instancias: no hay ambiente |
 | p95 de consulta y registro con 14 clientes | Cierre por inactividad y restauración de sesión del navegador: no implementado / depende de la tableta |
-| Borrador tras recargar, error de red, errores junto al campo, actualización sin solapar y con espera creciente, axe | Mover el foco al iniciar o cerrar turno: no implementado |
+| Borrador tras recargar, error de red, errores junto al campo, actualización sin solapar y con espera creciente, axe y casos de uso con adaptadores en memoria | Mover el foco al iniciar o cerrar turno: no implementado |
 
 **Revisión manual en navegador:** ___ (qué se revisó y en cuáles, o «no alcancé»).
 
@@ -341,7 +341,7 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Decisión:** campo de código, recordado en `sessionStorage`.
 - **Por qué:** no amplía el contrato y sobrevive a la recarga.
 - **Consecuencias y trade-offs:** un vuelo inexistente o cerrado se avisa al consultar o al guardar.
-- **Dónde se ve:** `app.ts`.
+- **Dónde se ve:** `app.ts`, `application/turno.ts`.
 
 ### D-27 Migraciones y semilla solo en desarrollo
 - **Tema:** operación
@@ -385,7 +385,7 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Decisión:** negocio, pruebas, comentarios y documentos en español; nombres de las capas (`Domain`, `Application`, `Infrastructure`, `Api`) y términos del framework en inglés; identificadores sin tildes ni ñ (`Acompanante`, `Salio`).
 - **Por qué:** un solo vocabulario entre negocio, contrato y código evita errores de traducción y es fácil de explicar.
 - **Consecuencias y trade-offs:** con un equipo de varios idiomas habría que pasar a inglés.
-- **Dónde se ve:** `SolicitudAsistencia.cs`, `RegistrarSolicitud.cs`, `validacion.ts`.
+- **Dónde se ve:** `SolicitudAsistencia.cs`, `RegistrarSolicitud.cs`, `domain/validacion.ts`.
 
 ### D-31 Cómo se declaran las entidades
 - **Tema:** diseño
@@ -459,17 +459,17 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Consecuencias y trade-offs:** si fallan las del servidor, las del cliente no se ejecutan.
 - **Dónde se ve:** `package.json`, `README.md`.
 
-### D-37 Estructura del cliente
-- **Tema:** diseño
-- **Contexto:** una sola pantalla con formulario y lista.
+### D-37 Arquitectura hexagonal en el cliente
+- **Tema:** arquitectura
+- **Contexto:** la pantalla debe quedar lista para extender y probar sin depender de HTTP ni del navegador, con la misma regla de dependencias que la API.
 - **Alternativas consideradas:**
-  - **Capas por carpetas como en el servidor.** A favor: preparada para crecer. En contra: mucha ceremonia para una pantalla.
-  - **Carpetas por funcionalidad.** A favor: ordena varias pantallas. En contra: aquí solo hay una.
-  - **Una carpeta con un archivo por responsabilidad.** A favor: se recorre rápido. En contra: no escala.
-- **Decisión:** en `app/`: modelo, validación, borrador, sesión, API, formulario y lista, cada uno en su archivo.
-- **Por qué:** se entiende y se explica en pocos minutos.
-- **Consecuencias y trade-offs:** con más pantallas habría que separar por funcionalidad.
-- **Dónde se ve:** `web/src/app`.
+  - **Una carpeta con un archivo por responsabilidad.** A favor: poco código. En contra: los componentes dependen de HTTP y de `sessionStorage`.
+  - **Carpetas por funcionalidad.** A favor: ordena varias pantallas. En contra: aquí solo hay una y no invierte las dependencias.
+  - **Hexagonal (`domain`, `application`, `infrastructure`, `presentation`).** A favor: reglas sin Angular, casos de uso probados con adaptadores en memoria y adaptadores reemplazables. En contra: más archivos para una sola pantalla.
+- **Decisión:** hexagonal. Los puertos son clases abstractas en `domain/puertos.ts`, los adaptadores están en `infrastructure` y `proveedores.ts` los conecta. La pantalla solo conoce la aplicación y el dominio.
+- **Por qué:** cambiar HTTP o el almacenamiento no toca las reglas ni las pantallas.
+- **Consecuencias y trade-offs:** más archivos e indirección. El dominio usa RxJS en los puertos, y la aplicación usa señales e inyección de dependencias de Angular.
+- **Dónde se ve:** `web/src/app/` y `application/registro-solicitud.spec.ts`.
 
 ### D-38 Commits pequeños por paso
 - **Tema:** proceso
@@ -492,6 +492,17 @@ Al cambiar de motor se tocan el proveedor, las migraciones, el código de error 
 - **Por qué:** lo que se evalúa es un primer corte vertical.
 - **Consecuencias y trade-offs:** antes de usarlo con datos reales hay trabajo pendiente.
 - **Dónde se ve:** sección final de este documento.
+
+### D-40 Un solo repositorio
+- **Tema:** operación
+- **Contexto:** la API y la web comparten el contrato y los casos de validación; la entrega pide un repositorio Git y pruebas con un solo comando.
+- **Alternativas consideradas:**
+  - **Dos repositorios (API y web).** A favor: cada parte se versiona y despliega por separado. En contra: el enunciado pide un repositorio, habría que duplicar los casos de validación y serían dos comandos de pruebas.
+  - **Un repositorio.** A favor: un solo comando, una historia y el contrato compartido. En contra: ambas partes comparten historia y permisos.
+- **Decisión:** un solo repositorio.
+- **Por qué:** cumple la entrega y deja en un solo lugar lo que las dos partes comparten.
+- **Consecuencias y trade-offs:** si después se separan, los casos compartidos habrá que publicarlos como paquete.
+- **Dónde se ve:** `contratos/` y `package.json` de la raíz.
 
 ## Lo que dejé fuera y por qué
 

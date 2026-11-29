@@ -1,18 +1,23 @@
-# Parte 2 paso a paso: interfaz en Angular 22
+# Parte 2 paso a paso: interfaz en Angular 22 con arquitectura hexagonal
 
-Para Windows, en la terminal PowerShell de VS Code, desde la raíz `asistencia`.
+Para Windows, en la terminal PowerShell de VS Code, desde la raíz `asistencia`. **Reemplaza las versiones anteriores de esta guía y la guía 4.**
 
-**Probado:** estos archivos compilan con Angular 22 y pasan las **35 pruebas** del cliente en una réplica desde cero (en macOS). No se probó en un navegador real ni en Windows: haga el paso 5.
+**Probado:** réplica desde cero en macOS con las **40 pruebas** del cliente en verde. No se probó en Windows ni en un navegador real.
 
-| Paso | Qué hace | Tiempo |
-|---|---|---|
-| 1 | Crear el proyecto | 3 min |
-| 2 | Contrato y validación (igual que el servidor) | 3 min |
-| 3 | Borrador, sesión y formulario | 6 min |
-| 4 | Lista, pantalla y accesibilidad | 5 min |
-| 5 | Un solo comando, README y prueba en el navegador | 5 min |
+```text
+web/src/app/
+├── domain/          modelo, reglas y PUERTOS            (no depende de nadie; sin Angular)
+├── application/     casos de uso: turno, registro y seguimiento   → domain
+├── infrastructure/  ADAPTADORES: HTTP, sessionStorage, interceptor → domain y application
+├── presentation/    componentes                          → application y domain
+└── app.config.ts    composición: conecta cada puerto con su adaptador
+```
+
+**Regla:** las dependencias apuntan hacia el dominio. La pantalla nunca importa `infrastructure`.
 
 ## Paso 1. Crear el proyecto
+
+> Si ya había creado `web` con una versión anterior de esta guía, **salte este paso**.
 
 `node -v` debe ser 22.22.3 o superior (línea 22) o 24.15.0 o superior.
 
@@ -26,28 +31,30 @@ npm pkg set "scripts.start=ng serve --proxy-config proxy.conf.json" "scripts.tes
 cd ..
 ```
 
-> Si `npm install` falla con `Cannot read properties of null (reading 'edgesOut')` (error de npm 10), use `npx -y npm@11 install` y `npx -y npm@11 install -D axe-core`.
+> Si `npm install` falla con `edgesOut` (error de npm 10), use `npx -y npm@11 install` y `npx -y npm@11 install -D axe-core`.
+
+`--skip-git` evita un repositorio dentro de otro: los commits se hacen desde la raíz.
 
 ```powershell
 git add .
 git commit -m "chore(web): proyecto Angular 22"
 ```
 
-## Paso 2. Contrato y validación
+## Paso 2. Dominio y puertos
 
-**Qué hace:** los tipos del contrato y las reglas de validación, idénticas a las del servidor. La prueba usa el mismo `contratos/casos-validacion.json` (28 casos).
+**Qué hace:** el modelo del contrato, las reglas (idénticas a las del servidor, probadas con los 28 casos compartidos), los fallos sin HTTP y los **puertos** como clases abstractas.
 
 **Crear archivos** (ejecute una sola vez):
 
 ```powershell
-$archivos = "web/src/app/modelo.ts", "web/src/app/validacion.ts", "web/src/app/validacion.spec.ts"
+$archivos = "web/src/app/domain/solicitud.ts", "web/src/app/domain/validacion.ts", "web/src/app/domain/fallo.ts", "web/src/app/domain/puertos.ts", "web/src/app/domain/validacion.spec.ts"
 New-Item -ItemType File -Force -Path $archivos | Out-Null
 code $archivos
 ```
 
 Pegue en cada archivo su contenido y guarde.
 
-#### Archivo: `web/src/app/modelo.ts`
+#### Archivo: `web/src/app/domain/solicitud.ts`
 
 ```ts
 export const SERVICIOS = [
@@ -125,12 +132,16 @@ export function aEntrada(datos: DatosFormulario): SolicitudEntrada {
     observaciones: datos.observaciones,
   };
 }
+
+export function estaVacio(datos: DatosFormulario): boolean {
+  return JSON.stringify(datos) === JSON.stringify(formularioVacio());
+}
 ```
 
-#### Archivo: `web/src/app/validacion.ts`
+#### Archivo: `web/src/app/domain/validacion.ts`
 
 ```ts
-import { ErrorCampo, SERVICIOS, SolicitudEntrada, TIPOS_DOCUMENTO } from './modelo';
+import { ErrorCampo, SERVICIOS, SolicitudEntrada, TIPOS_DOCUMENTO } from './solicitud';
 
 // Las mismas reglas y mensajes del servidor. contratos/casos-validacion.json comprueba que coinciden.
 export const NOMBRE_MAXIMO = 60;
@@ -191,10 +202,69 @@ export function validarSolicitud(solicitud: SolicitudEntrada): ErrorCampo[] {
 }
 ```
 
-#### Archivo: `web/src/app/validacion.spec.ts`
+#### Archivo: `web/src/app/domain/fallo.ts`
 
 ```ts
-import casos from '../../../contratos/casos-validacion.json';
+import { ErrorCampo } from './solicitud';
+
+/** Por qué falló una operación, sin hablar de HTTP: cada adaptador lo traduce. */
+export type TipoFallo = 'validacion' | 'sinSesion' | 'noDisponible' | 'rechazada' | 'incierto';
+
+export class FalloSolicitudes extends Error {
+  constructor(
+    readonly tipo: TipoFallo,
+    mensaje: string,
+    readonly campos: ErrorCampo[] = [],
+  ) {
+    super(mensaje);
+  }
+}
+```
+
+#### Archivo: `web/src/app/domain/puertos.ts`
+
+```ts
+import { Observable } from 'rxjs';
+import { DatosFormulario, Solicitud, SolicitudEntrada } from './solicitud';
+
+/** Puerto: las solicitudes de un vuelo. Los errores llegan como FalloSolicitudes. */
+export abstract class SolicitudesRepositorio {
+  abstract listar(vuelo: string): Observable<Solicitud[]>;
+  abstract registrar(vuelo: string, solicitud: SolicitudEntrada): Observable<Solicitud>;
+}
+
+export interface Borrador {
+  guardadoEn: number;
+  datos: DatosFormulario;
+}
+
+/** Puerto: lo digitado que aún no se ha enviado. */
+export abstract class BorradoresRepositorio {
+  abstract leer(vuelo: string): Borrador | null;
+  abstract guardar(vuelo: string, borrador: Borrador): void;
+  abstract borrar(vuelo: string): void;
+  abstract borrarTodo(): void;
+}
+
+export type ClaveTurno = 'token' | 'dueno' | 'vuelo';
+
+/** Puerto: datos del turno que sobreviven a una recarga. */
+export abstract class TurnoRepositorio {
+  abstract leer(clave: ClaveTurno): string | null;
+  abstract guardar(clave: ClaveTurno, valor: string): void;
+  abstract borrar(clave: ClaveTurno): void;
+}
+
+/** Puerto: si el agente está viendo la pantalla. */
+export abstract class Pantalla {
+  abstract visible(): boolean;
+}
+```
+
+#### Archivo: `web/src/app/domain/validacion.spec.ts`
+
+```ts
+import casos from '../../../../contratos/casos-validacion.json';
 import { validarSolicitud } from './validacion';
 
 describe('Validación igual a la del servidor (contratos/casos-validacion.json)', () => {
@@ -207,130 +277,447 @@ describe('Validación igual a la del servidor (contratos/casos-validacion.json)'
 ```
 
 
-**Comprobación** (30 pruebas):
-
 ```powershell
 npm --prefix web test
 ```
 
+Deben pasar todas (30 en un proyecto nuevo).
+
 ```powershell
 git add .
-git commit -m "feat(web): contrato y validacion compartida con el servidor"
+git commit -m "feat(web): dominio con validacion compartida y puertos"
 ```
 
-## Paso 3. Borrador, sesión y formulario
+## Paso 3. Casos de uso y adaptadores
 
-**Qué hace y por qué:**
-- **Signal Forms** (estable en Angular 22) con una sola función de reglas; los errores de la API se muestran junto a su campo.
-- **Borrador en `sessionStorage`:** sobrevive a recargas sin quedar persistente en la tableta; se borra al guardar, descartar y cerrar turno; si tiene más de 30 min se descarta al volver a leerlo.
-- **Sin duplicados:** no hay dos envíos a la vez, y el reintento es seguro porque la API reconoce el reenvío. Con fallo de red el mensaje dice que **no se sabe** si se guardó (el piloto decía «No se pudo guardar» aunque sí se había guardado, líneas 19–22).
-- Datos personales: `autocomplete="off"` y `spellcheck="false"` (el navegador no los guarda ni los envía a correctores en línea).
+**Qué hace:**
+- **Aplicación:** el turno, el registro (conserva lo digitado hasta que el servidor confirma) y el seguimiento de la lista (cada 5 s, sin solapar, con espera creciente). Solo conocen los puertos.
+- **Infraestructura:** el adaptador HTTP traduce los códigos de estado a fallos del dominio; los del navegador usan `sessionStorage`.
+- `registro-solicitud.spec.ts` prueba el caso de uso con adaptadores en memoria, sin HTTP.
 
 **Crear archivos** (ejecute una sola vez):
 
 ```powershell
-$archivos = "web/src/app/borradores.ts", "web/src/app/sesion.ts", "web/src/app/solicitudes-api.ts", "web/src/app/formulario-solicitud.ts", "web/src/app/formulario-solicitud.html", "web/src/app/formulario-solicitud.spec.ts"
+$archivos = "web/src/app/application/turno.ts", "web/src/app/application/registro-solicitud.ts", "web/src/app/application/seguimiento-vuelo.ts", "web/src/app/application/registro-solicitud.spec.ts", "web/src/app/infrastructure/solicitudes-http.ts", "web/src/app/infrastructure/navegador.ts", "web/src/app/infrastructure/autenticacion.ts", "web/src/app/infrastructure/proveedores.ts"
 New-Item -ItemType File -Force -Path $archivos | Out-Null
 code $archivos
 ```
 
 Pegue en cada archivo su contenido y guarde.
 
-#### Archivo: `web/src/app/borradores.ts`
+#### Archivo: `web/src/app/application/turno.ts`
 
 ```ts
-import { Service } from '@angular/core';
-import { DatosFormulario, formularioVacio } from './modelo';
-
-const PREFIJO = 'asistencia.borrador.';
-export const CLAVE_VUELO = 'asistencia.vuelo';
-export const VIGENCIA_BORRADOR_MS = 30 * 60 * 1000;
-
-/**
- * Conserva lo digitado si se recarga la pestaña o se cae la red, sin guardarlo de forma persistente:
- * sessionStorage solo vive en la pestaña y se borra al guardar, al descartar y al cerrar el turno.
- * Un borrador de más de 30 minutos se descarta al volver a leerlo (tabletas compartidas).
- */
-@Service()
-export class Borradores {
-  leer(vuelo: string): DatosFormulario | null {
-    const texto = sessionStorage.getItem(PREFIJO + vuelo);
-    if (!texto) {
-      return null;
-    }
-
-    const { guardadoEn, datos } = JSON.parse(texto) as { guardadoEn: number; datos: DatosFormulario };
-    if (Date.now() - guardadoEn > VIGENCIA_BORRADOR_MS) {
-      this.borrar(vuelo);
-      return null;
-    }
-
-    return datos;
-  }
-
-  guardar(vuelo: string, datos: DatosFormulario): void {
-    if (JSON.stringify(datos) === JSON.stringify(formularioVacio())) {
-      this.borrar(vuelo);
-      return;
-    }
-
-    sessionStorage.setItem(PREFIJO + vuelo, JSON.stringify({ guardadoEn: Date.now(), datos }));
-  }
-
-  borrar(vuelo: string): void {
-    sessionStorage.removeItem(PREFIJO + vuelo);
-  }
-
-  borrarTodo(): void {
-    Object.keys(sessionStorage)
-      .filter((clave) => clave.startsWith(PREFIJO) || clave === CLAVE_VUELO)
-      .forEach((clave) => sessionStorage.removeItem(clave));
-  }
-}
-```
-
-#### Archivo: `web/src/app/sesion.ts`
-
-```ts
-import { HttpInterceptorFn } from '@angular/common/http';
 import { inject, Service, signal } from '@angular/core';
-import { Borradores } from './borradores';
+import { BorradoresRepositorio, TurnoRepositorio } from '../domain/puertos';
 
-const TOKEN = 'asistencia.token';
-const DUENO = 'asistencia.dueno';
+/** Huella del token: basta para saber si vuelve la misma persona, sin guardar otra copia de la credencial. */
+function huella(token: string): string {
+  let valor = 0x811c9dc5; // FNV-1a: solo para comparar
+  for (const letra of token) {
+    valor = Math.imul(valor ^ letra.codePointAt(0)!, 0x01000193) >>> 0;
+  }
 
-/** Turno del agente. Vive en sessionStorage: desaparece al cerrar la pestaña. */
+  return valor.toString(16);
+}
+
+/** El turno del agente en una tableta compartida. */
 @Service()
-export class Sesion {
-  private readonly borradores = inject(Borradores);
-  readonly token = signal(sessionStorage.getItem(TOKEN));
+export class Turno {
+  private readonly almacen = inject(TurnoRepositorio);
+  private readonly borradores = inject(BorradoresRepositorio);
+
+  readonly token = signal(this.almacen.leer('token'));
+  /** El vuelo elegido se recuerda para volver a él tras una recarga. */
+  readonly vuelo = signal(this.almacen.leer('vuelo') ?? '');
+  /** El servidor rechazó el token: se avisa al pedirlo de nuevo. */
+  readonly vencida = signal(false);
 
   iniciar(token: string): void {
-    const dueno = sessionStorage.getItem(DUENO);
-    if (dueno && dueno !== token) {
-      this.borradores.borrarTodo(); // otra persona en la misma tableta: no ve lo digitado
+    const dueno = huella(token);
+    const anterior = this.almacen.leer('dueno');
+    if (anterior && anterior !== dueno) {
+      this.borrarTrabajo(); // otra persona en la misma tableta: no ve lo digitado
     }
-    sessionStorage.setItem(DUENO, token);
-    sessionStorage.setItem(TOKEN, token);
+    this.almacen.guardar('dueno', dueno);
+    this.almacen.guardar('token', token);
+    this.vencida.set(false);
     this.token.set(token);
+  }
+
+  consultar(vuelo: string): void {
+    this.almacen.guardar('vuelo', vuelo);
+    this.vuelo.set(vuelo);
   }
 
   /** El token dejó de servir: se pide de nuevo sin perder lo digitado. */
   vencer(): void {
-    sessionStorage.removeItem(TOKEN);
+    this.quitarToken();
+    this.vencida.set(true);
+  }
+
+  cerrar(): void {
+    this.quitarToken();
+    this.vencida.set(false);
+    this.almacen.borrar('dueno');
+    this.borrarTrabajo();
+  }
+
+  private quitarToken(): void {
+    this.almacen.borrar('token');
     this.token.set(null);
   }
 
-  cerrarTurno(): void {
-    this.vencer();
-    sessionStorage.removeItem(DUENO);
+  private borrarTrabajo(): void {
     this.borradores.borrarTodo();
+    this.almacen.borrar('vuelo');
+    this.vuelo.set('');
+  }
+}
+```
+
+#### Archivo: `web/src/app/application/registro-solicitud.ts`
+
+```ts
+import { inject, Service } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
+import { FalloSolicitudes } from '../domain/fallo';
+import { BorradoresRepositorio, SolicitudesRepositorio } from '../domain/puertos';
+import { aEntrada, DatosFormulario, estaVacio, Solicitud } from '../domain/solicitud';
+import { Turno } from './turno';
+
+/** Un borrador más viejo que esto se descarta al volver a leerlo (tabletas compartidas). */
+export const VIGENCIA_BORRADOR_MS = 30 * 60 * 1000;
+
+/** Caso de uso: registrar una solicitud sin perder lo digitado. */
+@Service()
+export class RegistroSolicitud {
+  private readonly solicitudes = inject(SolicitudesRepositorio);
+  private readonly borradores = inject(BorradoresRepositorio);
+  private readonly turno = inject(Turno);
+
+  recuperar(vuelo: string): DatosFormulario | null {
+    const borrador = this.borradores.leer(vuelo);
+    if (!borrador) {
+      return null;
+    }
+    if (Date.now() - borrador.guardadoEn > VIGENCIA_BORRADOR_MS) {
+      this.borradores.borrar(vuelo);
+      return null;
+    }
+
+    return borrador.datos;
+  }
+
+  conservar(vuelo: string, datos: DatosFormulario): void {
+    if (estaVacio(datos)) {
+      this.borradores.borrar(vuelo);
+      return;
+    }
+    this.borradores.guardar(vuelo, { guardadoEn: Date.now(), datos });
+  }
+
+  descartar(vuelo: string): void {
+    this.borradores.borrar(vuelo);
+  }
+
+  /** Borra el borrador solo si el servidor confirma. Si falla, lanza FalloSolicitudes. */
+  async registrar(vuelo: string, datos: DatosFormulario): Promise<Solicitud> {
+    try {
+      const creada = await firstValueFrom(this.solicitudes.registrar(vuelo, aEntrada(datos)));
+      this.borradores.borrar(vuelo);
+
+      return creada;
+    } catch (error) {
+      if (error instanceof FalloSolicitudes && error.tipo === 'sinSesion') {
+        this.turno.vencer();
+      }
+      throw error;
+    }
+  }
+}
+```
+
+#### Archivo: `web/src/app/application/seguimiento-vuelo.ts`
+
+```ts
+import { DestroyRef, inject, Injectable, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { catchError, defer, of, race, repeat, Subject, tap, timer } from 'rxjs';
+import { FalloSolicitudes } from '../domain/fallo';
+import { Pantalla, SolicitudesRepositorio } from '../domain/puertos';
+import { Solicitud } from '../domain/solicitud';
+import { Turno } from './turno';
+
+export const CADA_MS = 5_000;
+const MAXIMO_MS = 30_000;
+
+/** Caso de uso: mantener al día la lista de un vuelo. Hay una instancia por pantalla. */
+@Injectable()
+export class SeguimientoVuelo {
+  private readonly solicitudes = inject(SolicitudesRepositorio);
+  private readonly pantalla = inject(Pantalla);
+  private readonly turno = inject(Turno);
+  private readonly alDestruir = inject(DestroyRef);
+  private readonly pedirAhora = new Subject<void>();
+  private forzar = false;
+  private fallos = 0;
+
+  readonly elementos = signal<Solicitud[]>([]);
+  readonly actualizadaEn = signal<Date | null>(null);
+  readonly error = signal<string | null>(null);
+  readonly pausada = signal(false);
+  readonly anuncio = signal('');
+
+  /**
+   * Consulta cada 5 s sin repetir lo que causó el incidente: nunca hay dos consultas a la vez,
+   * ante fallos espera cada vez más (con variación), y no consulta si la pantalla no se ve.
+   */
+  iniciar(vuelo: string): void {
+    defer(() => {
+      const omitir = !this.forzar && (this.pausada() || !this.pantalla.visible());
+      this.forzar = false;
+      return omitir ? of(null) : this.solicitudes.listar(vuelo);
+    })
+      .pipe(
+        tap((elementos) => elementos && this.recibir(elementos)),
+        catchError((error: unknown) => {
+          this.fallar(error);
+          return of(null);
+        }),
+        repeat({ delay: () => race(timer(this.espera()), this.pedirAhora) }),
+        takeUntilDestroyed(this.alDestruir),
+      )
+      .subscribe();
+  }
+
+  actualizar(): void {
+    this.forzar = true;
+    this.pedirAhora.next();
+  }
+
+  alternarPausa(): void {
+    this.pausada.update((pausada) => !pausada);
+  }
+
+  private espera(): number {
+    const base = Math.min(CADA_MS * 2 ** this.fallos, MAXIMO_MS);
+    return base * (0.9 + Math.random() * 0.2);
+  }
+
+  private recibir(elementos: Solicitud[]): void {
+    if (!this.actualizadaEn() || elementos.length !== this.elementos().length) {
+      this.anuncio.set(`${elementos.length} solicitudes en el vuelo.`); // solo se anuncian cambios
+    }
+    this.elementos.set(elementos);
+    this.actualizadaEn.set(new Date());
+    this.error.set(null);
+    this.fallos = 0;
+  }
+
+  // Un fallo no vacía la lista: se mantiene lo último que se vio.
+  private fallar(error: unknown): void {
+    this.fallos++;
+    const fallo = error instanceof FalloSolicitudes ? error : null;
+    if (fallo?.tipo === 'sinSesion') {
+      this.turno.vencer();
+    } else if (fallo?.tipo === 'noDisponible') {
+      this.elementos.set([]);
+      this.error.set(fallo.message);
+    } else {
+      this.error.set('Sin conexión con el servidor. Se muestran los datos de la última consulta.');
+    }
+  }
+}
+```
+
+#### Archivo: `web/src/app/application/registro-solicitud.spec.ts`
+
+```ts
+import { TestBed } from '@angular/core/testing';
+import { of, throwError } from 'rxjs';
+import { FalloSolicitudes } from '../domain/fallo';
+import { Borrador, BorradoresRepositorio, SolicitudesRepositorio, TurnoRepositorio } from '../domain/puertos';
+import { formularioVacio, Solicitud } from '../domain/solicitud';
+import { RegistroSolicitud, VIGENCIA_BORRADOR_MS } from './registro-solicitud';
+
+/** El caso de uso se prueba con adaptadores en memoria: sin HTTP ni navegador. */
+describe('RegistroSolicitud', () => {
+  const guardados = new Map<string, Borrador>();
+  const digitado = { ...formularioVacio(), codigoServicio: 'WCHR' };
+  let respuesta = of({ id: 'SA-1' } as Solicitud);
+
+  beforeEach(() => {
+    guardados.clear();
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: BorradoresRepositorio,
+          useValue: {
+            leer: (vuelo: string) => guardados.get(vuelo) ?? null,
+            guardar: (vuelo: string, borrador: Borrador) => void guardados.set(vuelo, borrador),
+            borrar: (vuelo: string) => void guardados.delete(vuelo),
+            borrarTodo: () => guardados.clear(),
+          } satisfies BorradoresRepositorio,
+        },
+        { provide: SolicitudesRepositorio, useValue: { listar: () => of([]), registrar: () => respuesta } },
+        { provide: TurnoRepositorio, useValue: { leer: () => null, guardar: () => {}, borrar: () => {} } },
+      ],
+    });
+  });
+
+  const crear = () => TestBed.inject(RegistroSolicitud);
+
+  it('borra el borrador cuando el servidor confirma', async () => {
+    respuesta = of({ id: 'SA-1' } as Solicitud);
+    crear().conservar('AN8120', digitado);
+
+    await crear().registrar('AN8120', digitado);
+
+    expect(guardados.has('AN8120')).toBe(false);
+  });
+
+  it('ante un resultado incierto conserva lo digitado', async () => {
+    respuesta = throwError(() => new FalloSolicitudes('incierto', 'Sin respuesta'));
+    crear().conservar('AN8120', digitado);
+
+    await expect(crear().registrar('AN8120', digitado)).rejects.toThrow('Sin respuesta');
+
+    expect(guardados.has('AN8120')).toBe(true);
+  });
+
+  it('descarta un borrador vencido', () => {
+    guardados.set('AN8120', { guardadoEn: Date.now() - VIGENCIA_BORRADOR_MS - 1, datos: digitado });
+
+    expect(crear().recuperar('AN8120')).toBeNull();
+    expect(guardados.has('AN8120')).toBe(false);
+  });
+});
+```
+
+#### Archivo: `web/src/app/infrastructure/solicitudes-http.ts`
+
+```ts
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { inject, Injectable } from '@angular/core';
+import { catchError, map, Observable, throwError } from 'rxjs';
+import { FalloSolicitudes } from '../domain/fallo';
+import { SolicitudesRepositorio } from '../domain/puertos';
+import { ErrorApi, Solicitud, SolicitudEntrada } from '../domain/solicitud';
+
+/** Muy por encima del p95 (≤ 400 ms) y alineado con los 10 s de la mensajería de aerolíneas. */
+export const TIEMPO_LIMITE_MS = 10_000;
+
+/** Adaptador HTTP. Solo aquí se conocen las rutas y los códigos de estado. */
+@Injectable()
+export class SolicitudesHttp implements SolicitudesRepositorio {
+  private readonly http = inject(HttpClient);
+
+  listar(vuelo: string): Observable<Solicitud[]> {
+    return this.http.get<{ elementos: Solicitud[] }>(this.ruta(vuelo), { timeout: TIEMPO_LIMITE_MS }).pipe(
+      map((respuesta) => respuesta.elementos),
+      catchError((error: unknown) => throwError(() => aFallo(error))),
+    );
+  }
+
+  registrar(vuelo: string, solicitud: SolicitudEntrada): Observable<Solicitud> {
+    return this.http
+      .post<Solicitud>(this.ruta(vuelo), solicitud, { timeout: TIEMPO_LIMITE_MS })
+      .pipe(catchError((error: unknown) => throwError(() => aFallo(error))));
+  }
+
+  // La URL solo lleva el código del vuelo: ningún dato personal.
+  private ruta(vuelo: string): string {
+    return `/api/v1/vuelos/${encodeURIComponent(vuelo)}/solicitudes-asistencia`;
   }
 }
 
+function aFallo(error: unknown): FalloSolicitudes {
+  const respuesta = error instanceof HttpErrorResponse ? error : null;
+  const cuerpo = respuesta?.error as ErrorApi | null | undefined;
+  const estado = respuesta?.status ?? 0;
+  const mensaje = cuerpo?.mensaje ?? 'No pudimos completar la operación.';
+
+  if (estado === 400 && cuerpo?.campos?.length) {
+    return new FalloSolicitudes('validacion', mensaje, cuerpo.campos);
+  }
+  if (estado === 401) {
+    return new FalloSolicitudes('sinSesion', mensaje);
+  }
+  if (estado === 403 || estado === 404) {
+    return new FalloSolicitudes('noDisponible', mensaje);
+  }
+
+  // Sin respuesta o error del servidor: no se sabe si la operación se hizo.
+  return new FalloSolicitudes(estado === 0 || estado >= 500 ? 'incierto' : 'rechazada', mensaje);
+}
+```
+
+#### Archivo: `web/src/app/infrastructure/navegador.ts`
+
+```ts
+import { Injectable } from '@angular/core';
+import { Borrador, BorradoresRepositorio, ClaveTurno, Pantalla, TurnoRepositorio } from '../domain/puertos';
+
+// Adaptadores del navegador. sessionStorage solo vive en la pestaña: no persiste en la tableta.
+const PREFIJO = 'asistencia.';
+const BORRADOR = `${PREFIJO}borrador.`;
+
+@Injectable()
+export class BorradoresNavegador implements BorradoresRepositorio {
+  leer(vuelo: string): Borrador | null {
+    const texto = sessionStorage.getItem(BORRADOR + vuelo);
+    return texto ? (JSON.parse(texto) as Borrador) : null;
+  }
+
+  guardar(vuelo: string, borrador: Borrador): void {
+    sessionStorage.setItem(BORRADOR + vuelo, JSON.stringify(borrador));
+  }
+
+  borrar(vuelo: string): void {
+    sessionStorage.removeItem(BORRADOR + vuelo);
+  }
+
+  borrarTodo(): void {
+    Object.keys(sessionStorage)
+      .filter((clave) => clave.startsWith(BORRADOR))
+      .forEach((clave) => sessionStorage.removeItem(clave));
+  }
+}
+
+@Injectable()
+export class TurnoNavegador implements TurnoRepositorio {
+  leer(clave: ClaveTurno): string | null {
+    return sessionStorage.getItem(PREFIJO + clave);
+  }
+
+  guardar(clave: ClaveTurno, valor: string): void {
+    sessionStorage.setItem(PREFIJO + clave, valor);
+  }
+
+  borrar(clave: ClaveTurno): void {
+    sessionStorage.removeItem(PREFIJO + clave);
+  }
+}
+
+@Injectable()
+export class PantallaNavegador implements Pantalla {
+  visible(): boolean {
+    return document.visibilityState !== 'hidden';
+  }
+}
+```
+
+#### Archivo: `web/src/app/infrastructure/autenticacion.ts`
+
+```ts
+import { HttpInterceptorFn } from '@angular/common/http';
+import { inject } from '@angular/core';
+import { Turno } from '../application/turno';
+
 /** Agrega el token solo a las llamadas a nuestra API. */
 export const autenticacion: HttpInterceptorFn = (peticion, siguiente) => {
-  const token = inject(Sesion).token();
+  const token = inject(Turno).token();
 
   return siguiente(
     token && peticion.url.startsWith('/api/')
@@ -340,47 +727,64 @@ export const autenticacion: HttpInterceptorFn = (peticion, siguiente) => {
 };
 ```
 
-#### Archivo: `web/src/app/solicitudes-api.ts`
+#### Archivo: `web/src/app/infrastructure/proveedores.ts`
 
 ```ts
-import { HttpClient } from '@angular/common/http';
-import { inject, Service } from '@angular/core';
-import { Solicitud, SolicitudEntrada } from './modelo';
+import { Provider } from '@angular/core';
+import { BorradoresRepositorio, Pantalla, SolicitudesRepositorio, TurnoRepositorio } from '../domain/puertos';
+import { BorradoresNavegador, PantallaNavegador, TurnoNavegador } from './navegador';
+import { SolicitudesHttp } from './solicitudes-http';
 
-/** Muy por encima del p95 (≤ 400 ms) y alineado con los 10 s de la mensajería de aerolíneas. */
-export const TIEMPO_LIMITE_MS = 10_000;
-
-@Service()
-export class SolicitudesApi {
-  private readonly http = inject(HttpClient);
-
-  listar(vuelo: string) {
-    return this.http.get<{ elementos: Solicitud[] }>(this.ruta(vuelo), { timeout: TIEMPO_LIMITE_MS });
-  }
-
-  registrar(vuelo: string, solicitud: SolicitudEntrada) {
-    return this.http.post<Solicitud>(this.ruta(vuelo), solicitud, { timeout: TIEMPO_LIMITE_MS });
-  }
-
-  // La URL solo lleva el código del vuelo: ningún dato personal.
-  private ruta(vuelo: string): string {
-    return `/api/v1/vuelos/${encodeURIComponent(vuelo)}/solicitudes-asistencia`;
-  }
-}
+/** Composición: qué adaptador cumple cada puerto. Cambiar de adaptador es cambiar una línea. */
+export const adaptadores: Provider[] = [
+  { provide: SolicitudesRepositorio, useClass: SolicitudesHttp },
+  { provide: BorradoresRepositorio, useClass: BorradoresNavegador },
+  { provide: TurnoRepositorio, useClass: TurnoNavegador },
+  { provide: Pantalla, useClass: PantallaNavegador },
+];
 ```
 
-#### Archivo: `web/src/app/formulario-solicitud.ts`
+
+```powershell
+npm --prefix web test
+```
+
+Deben pasar todas (33 en un proyecto nuevo).
+
+```powershell
+git add .
+git commit -m "feat(web): casos de uso y adaptadores"
+```
+
+## Paso 4. Pantalla y composición
+
+Primero borre los archivos sueltos de `app` (los de la plantilla o los de la versión anterior; **las carpetas se conservan**):
+
+```powershell
+Get-ChildItem web/src/app -File | Remove-Item
+```
+
+**Qué hace:** formulario accesible con Signal Forms, lista, colores, y `app.config.ts`, que conecta los puertos con los adaptadores.
+
+**Crear archivos** (ejecute una sola vez):
+
+```powershell
+$archivos = "web/src/app/presentation/formulario-solicitud.ts", "web/src/app/presentation/formulario-solicitud.html", "web/src/app/presentation/formulario-solicitud.spec.ts", "web/src/app/presentation/lista-solicitudes.ts", "web/src/app/presentation/lista-solicitudes.html", "web/src/app/presentation/lista-solicitudes.spec.ts", "web/src/app/app.ts", "web/src/app/app.html", "web/src/app/app.config.ts", "web/src/app/app.spec.ts", "web/src/styles.css", "web/src/index.html", "web/proxy.conf.json"
+New-Item -ItemType File -Force -Path $archivos | Out-Null
+code $archivos
+```
+
+Pegue en cada archivo su contenido y guarde.
+
+#### Archivo: `web/src/app/presentation/formulario-solicitud.ts`
 
 ```ts
-import { HttpErrorResponse } from '@angular/common/http';
 import { Component, effect, inject, input, OnInit, output, signal } from '@angular/core';
 import { FieldState, FieldTree, form, FormField, FormRoot, TreeValidationResult, validateTree } from '@angular/forms/signals';
-import { firstValueFrom } from 'rxjs';
-import { Borradores } from './borradores';
-import { aEntrada, DatosFormulario, ErrorApi, formularioVacio, SERVICIOS, TIPOS_DOCUMENTO } from './modelo';
-import { Sesion } from './sesion';
-import { SolicitudesApi } from './solicitudes-api';
-import { OBSERVACIONES_MAXIMO, validarSolicitud } from './validacion';
+import { RegistroSolicitud } from '../application/registro-solicitud';
+import { FalloSolicitudes } from '../domain/fallo';
+import { aEntrada, DatosFormulario, formularioVacio, SERVICIOS, TIPOS_DOCUMENTO } from '../domain/solicitud';
+import { OBSERVACIONES_MAXIMO, validarSolicitud } from '../domain/validacion';
 
 interface Aviso {
   tipo: 'exito' | 'info' | 'error';
@@ -407,9 +811,7 @@ export class FormularioSolicitud implements OnInit {
   readonly vuelo = input.required<string>();
   readonly registrada = output<void>();
 
-  private readonly api = inject(SolicitudesApi);
-  private readonly borradores = inject(Borradores);
-  private readonly sesion = inject(Sesion);
+  private readonly registro = inject(RegistroSolicitud);
   private listo = false;
 
   protected readonly servicios = SERVICIOS;
@@ -452,13 +854,13 @@ export class FormularioSolicitud implements OnInit {
     effect(() => {
       const datos = this.datos();
       if (this.listo) {
-        this.borradores.guardar(this.vuelo(), datos);
+        this.registro.conservar(this.vuelo(), datos);
       }
     });
   }
 
   ngOnInit(): void {
-    const borrador = this.borradores.leer(this.vuelo());
+    const borrador = this.registro.recuperar(this.vuelo());
     if (borrador) {
       this.datos.set(borrador);
       this.aviso.set({ tipo: 'info', texto: 'Recuperamos lo que había digitado. Revise y guarde.' });
@@ -476,7 +878,7 @@ export class FormularioSolicitud implements OnInit {
 
   protected descartar(): void {
     this.formulario().reset(formularioVacio());
-    this.borradores.borrar(this.vuelo());
+    this.registro.descartar(this.vuelo());
     this.aviso.set({ tipo: 'info', texto: 'Se descartó lo digitado.' });
   }
 
@@ -484,9 +886,8 @@ export class FormularioSolicitud implements OnInit {
   private async enviar(): Promise<TreeValidationResult> {
     this.aviso.set(null);
     try {
-      const creada = await firstValueFrom(this.api.registrar(this.vuelo(), aEntrada(this.datos())));
+      const creada = await this.registro.registrar(this.vuelo(), this.datos());
       this.formulario().reset(formularioVacio());
-      this.borradores.borrar(this.vuelo());
       const estado = creada.estado === 'CONFIRMADA' ? 'confirmada' : 'mejor esfuerzo (fuera del plazo de 48 h)';
       this.aviso.set({ tipo: 'exito', texto: `Solicitud ${creada.id} registrada: ${estado}.` });
       this.registrada.emit();
@@ -498,29 +899,25 @@ export class FormularioSolicitud implements OnInit {
   }
 
   private manejarError(error: unknown): TreeValidationResult {
-    const respuesta = error instanceof HttpErrorResponse ? error : null;
-    const cuerpo = respuesta?.error as ErrorApi | null | undefined;
+    const fallo = error instanceof FalloSolicitudes ? error : null;
 
-    if (respuesta?.status === 400 && cuerpo?.campos?.length) {
+    if (fallo?.tipo === 'validacion') {
       this.aviso.set({ tipo: 'error', texto: 'Revise los campos marcados.' });
-      const conocidos = cuerpo.campos.filter((c) => this.campo(c.campo));
+      const conocidos = fallo.campos.filter((c) => this.campo(c.campo));
       setTimeout(() => this.campo(conocidos[0]?.campo)?.().focusBoundControl());
 
       return conocidos.map((c) => ({ kind: 'api', message: c.mensaje, fieldTree: this.campo(c.campo)! }));
     }
 
-    if (respuesta?.status === 401) {
-      this.sesion.vencer();
-      return undefined;
+    if (fallo?.tipo !== 'sinSesion') {
+      this.aviso.set({
+        tipo: 'error',
+        texto:
+          !fallo || fallo.tipo === 'incierto'
+            ? 'No sabemos si la solicitud se guardó. Sus datos siguen aquí: puede reintentar sin duplicarla.'
+            : fallo.message,
+      });
     }
-
-    const incierto = !respuesta || respuesta.status === 0 || respuesta.status >= 500;
-    this.aviso.set({
-      tipo: 'error',
-      texto: incierto
-        ? 'No sabemos si la solicitud se guardó. Sus datos siguen aquí: puede reintentar sin duplicarla.'
-        : (cuerpo?.mensaje ?? 'No pudimos registrar la solicitud.'),
-    });
 
     return undefined;
   }
@@ -548,7 +945,7 @@ export class FormularioSolicitud implements OnInit {
 }
 ```
 
-#### Archivo: `web/src/app/formulario-solicitud.html`
+#### Archivo: `web/src/app/presentation/formulario-solicitud.html`
 
 ```html
 <section aria-labelledby="titulo-formulario">
@@ -671,13 +1068,14 @@ export class FormularioSolicitud implements OnInit {
 </section>
 ```
 
-#### Archivo: `web/src/app/formulario-solicitud.spec.ts`
+#### Archivo: `web/src/app/presentation/formulario-solicitud.spec.ts`
 
 ```ts
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { FormularioSolicitud } from './formulario-solicitud';
+import { adaptadores } from '../infrastructure/proveedores';
 
 const URL = '/api/v1/vuelos/AN8120/solicitudes-asistencia';
 // Con una petición pendiente whenStable() no termina: se espera un ciclo.
@@ -688,7 +1086,7 @@ describe('FormularioSolicitud', () => {
 
   beforeEach(() => {
     sessionStorage.clear();
-    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), ...adaptadores] });
     http = TestBed.inject(HttpTestingController);
   });
 
@@ -802,134 +1200,45 @@ describe('FormularioSolicitud', () => {
 });
 ```
 
-
-**Comprobación** (35 pruebas):
-
-```powershell
-npm --prefix web test
-```
-
-```powershell
-git add .
-git commit -m "feat(web): formulario accesible con borrador y reintento seguro"
-```
-
-## Paso 4. Lista, pantalla y accesibilidad
-
-**Qué hace y por qué:**
-- Consulta cada 5 s **sin repetir el incidente:** nunca dos a la vez, espera creciente con variación ante fallos, nada si la pestaña está oculta, y botón para pausar (WCAG 2.2.2).
-- Las observaciones se muestran con interpolación: tal cual, sin interpretar HTML.
-- Teclado y lector de pantalla: etiquetas, errores asociados, foco al primer error, tabla con encabezados, enlace de salto, anuncios solo cuando cambia la cantidad.
-
-**Crear archivos** (ejecute una sola vez):
-
-```powershell
-$archivos = "web/src/app/lista-solicitudes.ts", "web/src/app/lista-solicitudes.html", "web/src/app/app.ts", "web/src/app/app.html", "web/src/app/app.config.ts", "web/src/app/app.spec.ts", "web/src/styles.css", "web/src/index.html", "web/proxy.conf.json"
-New-Item -ItemType File -Force -Path $archivos | Out-Null
-code $archivos
-```
-
-Pegue en cada archivo su contenido y guarde.
-
-#### Archivo: `web/src/app/lista-solicitudes.ts`
+#### Archivo: `web/src/app/presentation/lista-solicitudes.ts`
 
 ```ts
 import { DatePipe } from '@angular/common';
-import { HttpErrorResponse } from '@angular/common/http';
-import { Component, DestroyRef, inject, input, OnInit, signal } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { catchError, defer, of, race, repeat, Subject, tap, timer } from 'rxjs';
-import { ErrorApi, Solicitud } from './modelo';
-import { Sesion } from './sesion';
-import { SolicitudesApi } from './solicitudes-api';
-
-export const CADA_MS = 5_000;
-const MAXIMO_MS = 30_000;
+import { Component, inject, input, OnInit } from '@angular/core';
+import { SeguimientoVuelo } from '../application/seguimiento-vuelo';
 
 @Component({
   selector: 'app-lista-solicitudes',
   imports: [DatePipe],
   templateUrl: './lista-solicitudes.html',
+  providers: [SeguimientoVuelo], // cada lista tiene su propio seguimiento
 })
 export class ListaSolicitudes implements OnInit {
   readonly vuelo = input.required<string>();
 
-  private readonly api = inject(SolicitudesApi);
-  private readonly sesion = inject(Sesion);
-  private readonly alDestruir = inject(DestroyRef);
-  private readonly pedirAhora = new Subject<void>();
-  private forzar = false;
-  private fallos = 0;
+  private readonly seguimiento = inject(SeguimientoVuelo);
 
-  protected readonly elementos = signal<Solicitud[]>([]);
-  protected readonly actualizadaEn = signal<Date | null>(null);
-  protected readonly error = signal<string | null>(null);
-  protected readonly pausada = signal(false);
-  protected readonly anuncio = signal('');
+  protected readonly elementos = this.seguimiento.elementos;
+  protected readonly actualizadaEn = this.seguimiento.actualizadaEn;
+  protected readonly error = this.seguimiento.error;
+  protected readonly pausada = this.seguimiento.pausada;
+  protected readonly anuncio = this.seguimiento.anuncio;
 
-  /**
-   * Consulta cada 5 s sin repetir lo que causó el incidente: nunca hay dos consultas a la vez,
-   * ante fallos espera cada vez más (con variación), y no consulta si la pestaña está oculta.
-   */
   ngOnInit(): void {
-    defer(() => {
-      const omitir = !this.forzar && (this.pausada() || document.visibilityState === 'hidden');
-      this.forzar = false;
-      return omitir ? of(null) : this.api.listar(this.vuelo());
-    })
-      .pipe(
-        tap((respuesta) => respuesta && this.recibir(respuesta.elementos)),
-        catchError((error: unknown) => {
-          this.fallar(error);
-          return of(null);
-        }),
-        repeat({ delay: () => race(timer(this.espera()), this.pedirAhora) }),
-        takeUntilDestroyed(this.alDestruir),
-      )
-      .subscribe();
+    this.seguimiento.iniciar(this.vuelo());
   }
 
   actualizar(): void {
-    this.forzar = true;
-    this.pedirAhora.next();
+    this.seguimiento.actualizar();
   }
 
   protected alternarPausa(): void {
-    this.pausada.update((pausada) => !pausada);
-  }
-
-  private espera(): number {
-    const base = Math.min(CADA_MS * 2 ** this.fallos, MAXIMO_MS);
-    return base * (0.9 + Math.random() * 0.2);
-  }
-
-  private recibir(elementos: Solicitud[]): void {
-    if (!this.actualizadaEn() || elementos.length !== this.elementos().length) {
-      this.anuncio.set(`${elementos.length} solicitudes en el vuelo.`); // solo se anuncian cambios
-    }
-    this.elementos.set(elementos);
-    this.actualizadaEn.set(new Date());
-    this.error.set(null);
-    this.fallos = 0;
-  }
-
-  // Un fallo no vacía la lista: se mantiene lo último que se vio.
-  private fallar(error: unknown): void {
-    this.fallos++;
-    const respuesta = error instanceof HttpErrorResponse ? error : null;
-    if (respuesta?.status === 401) {
-      this.sesion.vencer();
-    } else if (respuesta?.status === 403 || respuesta?.status === 404) {
-      this.elementos.set([]);
-      this.error.set((respuesta.error as ErrorApi).mensaje);
-    } else {
-      this.error.set('Sin conexión con el servidor. Se muestran los datos de la última consulta.');
-    }
+    this.seguimiento.alternarPausa();
   }
 }
 ```
 
-#### Archivo: `web/src/app/lista-solicitudes.html`
+#### Archivo: `web/src/app/presentation/lista-solicitudes.html`
 
 ```html
 <section aria-labelledby="titulo-lista">
@@ -990,14 +1299,83 @@ export class ListaSolicitudes implements OnInit {
 </section>
 ```
 
+#### Archivo: `web/src/app/presentation/lista-solicitudes.spec.ts`
+
+```ts
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { vi } from 'vitest';
+import { ListaSolicitudes } from './lista-solicitudes';
+import { adaptadores } from '../infrastructure/proveedores';
+
+const URL = '/api/v1/vuelos/AN8120/solicitudes-asistencia';
+const SOLICITUD = {
+  id: 'SA-1', codigoVuelo: 'AN8120', estado: 'CONFIRMADA', registradaEn: '2026-11-28T10:00:00-05:00',
+  pasajero: { nombreCompleto: 'Liam', documentoEnmascarado: 'PA •••••7731' },
+  codigoServicio: 'BLND', acompanante: false, observaciones: '',
+};
+
+describe('Actualización de la lista (evita repetir el incidente)', () => {
+  let http: HttpTestingController;
+  let fixture: ComponentFixture<ListaSolicitudes>;
+  const avanzar = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5); // sin variación: esperas exactas
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), ...adaptadores] });
+    http = TestBed.inject(HttpTestingController);
+    fixture = TestBed.createComponent(ListaSolicitudes);
+    fixture.componentRef.setInput('vuelo', 'AN8120');
+    fixture.detectChanges();
+  });
+
+  afterEach(() => {
+    fixture.destroy();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('no consulta mientras hay una consulta en curso y espera 5 s después de terminar', async () => {
+    const primera = http.expectOne(URL);
+    await avanzar(60_000);
+    http.expectNone(URL);
+
+    primera.flush({ elementos: [] });
+    await avanzar(4_999);
+    http.expectNone(URL);
+    await avanzar(1);
+    expect(http.match(URL).length).toBe(1);
+  });
+
+  it('ante fallos espera cada vez más (hasta 30 s) y conserva la última lista', async () => {
+    http.expectOne(URL).flush({ elementos: [SOLICITUD] });
+    await avanzar(5_000);
+
+    for (const espera of [10_000, 20_000, 30_000, 30_000]) {
+      http.expectOne(URL).error(new ProgressEvent('error'));
+      await avanzar(espera - 1);
+      http.expectNone(URL);
+      await avanzar(1);
+    }
+
+    fixture.detectChanges();
+    const pantalla = fixture.nativeElement as HTMLElement;
+    expect(pantalla.textContent).toContain('SA-1');
+    expect(pantalla.textContent).toContain('Sin conexión');
+    expect(http.match(URL).length).toBe(1);
+  });
+});
+```
+
 #### Archivo: `web/src/app/app.ts`
 
 ```ts
-import { Component, inject, signal } from '@angular/core';
-import { CLAVE_VUELO } from './borradores';
-import { FormularioSolicitud } from './formulario-solicitud';
-import { ListaSolicitudes } from './lista-solicitudes';
-import { Sesion } from './sesion';
+import { Component, inject } from '@angular/core';
+import { Turno } from './application/turno';
+import { FormularioSolicitud } from './presentation/formulario-solicitud';
+import { ListaSolicitudes } from './presentation/lista-solicitudes';
 
 @Component({
   selector: 'app-root',
@@ -1005,16 +1383,13 @@ import { Sesion } from './sesion';
   templateUrl: './app.html',
 })
 export class App {
-  protected readonly sesion = inject(Sesion);
-  // El vuelo elegido se recuerda en la pestaña para volver a él tras una recarga.
-  protected readonly vuelo = signal(sessionStorage.getItem(CLAVE_VUELO) ?? '');
+  protected readonly turno = inject(Turno);
 
   protected iniciarTurno(evento: Event, campo: HTMLInputElement): void {
     evento.preventDefault();
     const token = campo.value.trim();
     if (token) {
-      this.sesion.iniciar(token);
-      this.vuelo.set(sessionStorage.getItem(CLAVE_VUELO) ?? '');
+      this.turno.iniciar(token);
       campo.value = '';
     }
   }
@@ -1023,14 +1398,8 @@ export class App {
     evento.preventDefault();
     const codigo = campo.value.trim().toUpperCase();
     if (codigo) {
-      sessionStorage.setItem(CLAVE_VUELO, codigo);
-      this.vuelo.set(codigo);
+      this.turno.consultar(codigo);
     }
-  }
-
-  protected cerrarTurno(): void {
-    this.sesion.cerrarTurno();
-    this.vuelo.set('');
   }
 }
 ```
@@ -1042,13 +1411,16 @@ export class App {
 
 <header>
   <h1>Asistencia a pasajeros</h1>
-  @if (sesion.token()) {
-    <button type="button" class="secundario" (click)="cerrarTurno()">Cerrar turno</button>
+  @if (turno.token()) {
+    <button type="button" class="secundario" (click)="turno.cerrar()">Cerrar turno</button>
   }
 </header>
 
 <main id="contenido" tabindex="-1">
-  @if (!sesion.token()) {
+  @if (!turno.token()) {
+    @if (turno.vencida()) {
+      <p class="aviso aviso-error" role="alert">La sesión venció. Escriba el token para continuar; lo digitado se conserva.</p>
+    }
     <form class="turno" (submit)="iniciarTurno($event, token)">
       <label for="token">Token de acceso</label>
       <input #token id="token" type="password" autocomplete="off" required />
@@ -1057,12 +1429,12 @@ export class App {
   } @else {
     <form class="vuelo" (submit)="consultar($event, codigo)">
       <label for="vuelo">Código de vuelo</label>
-      <input #codigo id="vuelo" [value]="vuelo()" autocomplete="off" placeholder="AN8120" required />
+      <input #codigo id="vuelo" [value]="turno.vuelo()" autocomplete="off" placeholder="AN8120" required />
       <button type="submit">Consultar</button>
     </form>
 
     <!-- Al cambiar de vuelo se crean componentes nuevos, cada uno con su borrador. -->
-    @for (actual of vuelo() ? [vuelo()] : []; track actual) {
+    @for (actual of turno.vuelo() ? [turno.vuelo()] : []; track actual) {
       <app-formulario-solicitud [vuelo]="actual" (registrada)="lista.actualizar()" />
       <app-lista-solicitudes #lista [vuelo]="actual" />
     }
@@ -1075,10 +1447,15 @@ export class App {
 ```ts
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { ApplicationConfig, provideBrowserGlobalErrorListeners } from '@angular/core';
-import { autenticacion } from './sesion';
+import { autenticacion } from './infrastructure/autenticacion';
+import { adaptadores } from './infrastructure/proveedores';
 
 export const appConfig: ApplicationConfig = {
-  providers: [provideBrowserGlobalErrorListeners(), provideHttpClient(withInterceptors([autenticacion]))],
+  providers: [
+    provideBrowserGlobalErrorListeners(),
+    provideHttpClient(withInterceptors([autenticacion])),
+    ...adaptadores,
+  ],
 };
 ```
 
@@ -1090,13 +1467,14 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import axe from 'axe-core';
 import { App } from './app';
+import { adaptadores } from './infrastructure/proveedores';
 
 describe('Pantalla del agente', () => {
   async function abrir() {
     sessionStorage.clear();
     sessionStorage.setItem('asistencia.token', 'token-de-prueba');
     sessionStorage.setItem('asistencia.vuelo', 'AN8120');
-    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), ...adaptadores] });
     const fixture = TestBed.createComponent(App);
     document.body.appendChild(fixture.nativeElement);
     fixture.autoDetectChanges();
@@ -1141,44 +1519,57 @@ describe('Pantalla del agente', () => {
 #### Archivo: `web/src/styles.css`
 
 ```css
-/* HTML nativo, contraste AA, foco visible y controles de 44 px para tabletas. */
-:root { font-family: system-ui, 'Segoe UI', sans-serif; color: #1a1a1a; background: #fff; }
+/* Paleta: crema #ffefd2, turquesa #6ab0af, coral #f5a89a y amarillo #fff2a5.
+   Son tonos claros: van de fondo con texto oscuro. Para texto, bordes y foco se usan tonos oscuros (contraste AA). */
+:root {
+  --crema: #ffefd2;
+  --turquesa: #6ab0af;
+  --coral: #f5a89a;
+  --amarillo: #fff2a5;
+  --texto: #1a1a1a;
+  --turquesa-oscuro: #1f5f5e;
+  --rojo: #9b2c1f;
+  font-family: system-ui, 'Segoe UI', sans-serif;
+  color: var(--texto);
+  background: var(--crema);
+}
 body { margin: 0; line-height: 1.5; }
-header { display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 1.5rem; background: #0b3a66; color: #fff; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 0.5rem 1.5rem; background: var(--turquesa); border-bottom: 5px solid var(--coral); }
 h1 { font-size: 1.25rem; margin: 0; }
 main { padding: 1rem 1.5rem 3rem; max-width: 1200px; margin: 0 auto; }
-h2 { font-size: 1.15rem; }
-fieldset { border: 1px solid #767676; border-radius: 6px; margin: 0 0 1rem; padding: 0.75rem 1rem; }
-legend { font-weight: 600; padding: 0 0.25rem; }
+h2 { font-size: 1.15rem; color: var(--turquesa-oscuro); }
+fieldset { border: 1px solid var(--turquesa-oscuro); border-radius: 8px; margin: 0 0 1rem; padding: 0.75rem 1rem; background: #fff; }
+legend { font-weight: 600; padding: 0 0.5rem; background: var(--amarillo); border-radius: 4px; }
 .rejilla { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0 1rem; }
 .campo { display: flex; flex-direction: column; margin-bottom: 0.75rem; }
 label { font-weight: 600; }
 input, select, textarea, button { font: inherit; min-height: 44px; box-sizing: border-box; }
-input:not([type='radio']), select, textarea { border: 1px solid #595959; border-radius: 6px; padding: 0.4rem 0.6rem; }
-input[type='radio'] { width: 24px; height: 24px; vertical-align: middle; }
+input:not([type='radio']), select, textarea { border: 1px solid #595959; border-radius: 6px; padding: 0.4rem 0.6rem; background: #fff; color: var(--texto); }
+input[type='radio'] { width: 24px; height: 24px; vertical-align: middle; accent-color: var(--turquesa-oscuro); }
 .opcion { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 44px; margin-right: 1.5rem; font-weight: 400; }
-[aria-invalid='true'] { border-color: #a4001d !important; border-width: 2px !important; }
-.error { color: #a4001d; margin: 0.25rem 0 0; font-weight: 600; }
+[aria-invalid='true'] { border-color: var(--rojo) !important; border-width: 2px !important; }
+.error { color: var(--rojo); margin: 0.25rem 0 0; font-weight: 600; }
 .ayuda { color: #4d4d4d; margin: 0.25rem 0 0; font-size: 0.9rem; }
-button { border: 2px solid #0b5cad; border-radius: 6px; background: #0b5cad; color: #fff; padding: 0.4rem 1.25rem; cursor: pointer; }
-button.secundario { background: #fff; color: #0b3a66; }
+button { border: 2px solid var(--turquesa-oscuro); border-radius: 6px; background: var(--turquesa); color: var(--texto); font-weight: 600; padding: 0.4rem 1.25rem; cursor: pointer; }
+button.secundario { background: #fff; color: var(--turquesa-oscuro); }
+button:hover:not([aria-disabled='true']) { background: var(--amarillo); color: var(--texto); }
 button[aria-disabled='true'] { opacity: 0.75; cursor: progress; }
-:focus-visible { outline: 3px solid #b35c00; outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--texto); outline-offset: 2px; }
 .acciones, .vuelo, .turno { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin: 0.5rem 0 1rem; }
 .aviso { border-left: 6px solid; border-radius: 4px; padding: 0.6rem 0.9rem; }
-.aviso-exito { border-color: #146c2e; background: #e8f5ec; }
-.aviso-info { border-color: #0b5cad; background: #e8f1fb; }
-.aviso-error { border-color: #a4001d; background: #fdecef; }
-.tabla { overflow: auto; max-height: 70vh; }
+.aviso-exito { border-color: var(--turquesa-oscuro); background: #d6ecec; }
+.aviso-info { border-color: #7a5b00; background: var(--amarillo); }
+.aviso-error { border-color: var(--rojo); background: var(--coral); }
+.tabla { overflow: auto; max-height: 70vh; background: #fff; border-radius: 8px; }
 table { border-collapse: collapse; width: 100%; }
-caption { text-align: left; padding-bottom: 0.5rem; }
-th, td { border-bottom: 1px solid #c4c4c4; padding: 0.5rem; text-align: left; vertical-align: top; }
-thead th { position: sticky; top: 0; background: #f0f3f7; }
+caption { text-align: left; padding: 0.5rem; }
+th, td { border-bottom: 1px solid #e0cfa8; padding: 0.5rem; text-align: left; vertical-align: top; }
+thead th { position: sticky; top: 0; background: var(--amarillo); }
 .observaciones { white-space: pre-wrap; overflow-wrap: anywhere; }
-.estado { display: inline-block; border-radius: 999px; padding: 0 0.6rem; background: #e8f5ec; color: #0f5323; font-weight: 600; }
-.estado-tarde { background: #fff1d6; color: #6b3d00; }
+.estado { display: inline-block; border-radius: 999px; padding: 0 0.6rem; background: var(--turquesa); color: var(--texto); font-weight: 600; }
+.estado-tarde { background: var(--coral); }
 .salto { position: absolute; left: -999rem; }
-.salto:focus { left: 1rem; top: 0.5rem; background: #fff; color: #0b3a66; padding: 0.5rem; z-index: 1; }
+.salto:focus { left: 1rem; top: 0.5rem; background: #fff; color: var(--texto); padding: 0.5rem; z-index: 1; }
 .visualmente-oculto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 ```
 
@@ -1212,24 +1603,18 @@ thead th { position: sticky; top: 0; background: #f0f3f7; }
 ```
 
 
-El archivo `app.css` ya no se usa:
-
-```powershell
-Remove-Item web/src/app/app.css
-```
-
-**Comprobación** (35 pruebas, incluida la de accesibilidad con axe):
-
 ```powershell
 npm --prefix web test
 ```
 
+Deben pasar las **40** pruebas.
+
 ```powershell
-git add .
-git commit -m "feat(web): lista con actualizacion resiliente y revision de accesibilidad"
+git add -A
+git commit -m "feat(web): pantalla accesible y composicion hexagonal"
 ```
 
-## Paso 5. Un solo comando, README y prueba en el navegador
+## Paso 5. Un solo comando, README y navegador
 
 Reemplace `README.md` y cree `package.json` en la **raíz**:
 
@@ -1370,7 +1755,10 @@ src/Asistencia.Application     casos de uso y puertos
 src/Asistencia.Infrastructure  adaptador de salida: EF Core + SQLite, migraciones y semilla
 src/Asistencia.Api             adaptador de entrada: HTTP, autenticación y errores
 tests/Asistencia.Tests         dominio, validación compartida, API, privacidad y rendimiento
-web/                           interfaz Angular 22 y sus pruebas
+web/src/app/domain             modelo, reglas y puertos de la pantalla
+web/src/app/application        casos de uso: turno, registro y seguimiento
+web/src/app/infrastructure     adaptadores: HTTP, almacenamiento y autenticación
+web/src/app/presentation       componentes
 contratos/                     casos de validación que comparten servidor y cliente
 ```
 
@@ -1386,14 +1774,14 @@ dotnet ef migrations add NombreDelCambio --project src/Asistencia.Infrastructure
 npm test
 ```
 
-Deben pasar **63** pruebas del servidor y **35** del cliente.
+Deben pasar **63** pruebas del servidor y **40** del cliente.
 
-En dos terminales: `npm run api` y `npm run web`. Abra `http://localhost:4200`, use el token `token-agente-andina-desarrollo` y el vuelo `AN8120`. Compruebe:
+En dos terminales: `npm run api` y `npm run web`. Abra `http://localhost:4200`, token `token-agente-andina-desarrollo`, vuelo `AN8120`:
 
-1. Solo con teclado (`Tab`, `Enter`): iniciar turno, consultar, llenar y guardar. Con el lector de pantalla de Windows (`Ctrl+Win+Enter`) se oyen etiquetas y errores.
-2. Escriba datos, recargue (`F5`): siguen ahí.
-3. Detenga la API, pulse Guardar: aparece «No sabemos si se guardó»; arránquela y reintente: se registra una sola vez.
-4. Contraste y tamaño en 1280×800 (herramientas del navegador, `Ctrl+Shift+M`).
+1. Solo con teclado: iniciar turno, consultar, llenar y guardar.
+2. Escriba datos y recargue (`F5`): siguen ahí.
+3. Detenga la API y pulse Guardar: «No sabemos si se guardó»; arránquela y reintente: se registra una vez.
+4. Colores, foco y tamaño a 1280×800 en Chrome, Edge y Firefox.
 
 <!-- manual -->
 ```powershell
@@ -1401,11 +1789,3 @@ git add .
 git commit -m "docs: un solo comando de pruebas y README"
 git tag parte-2
 ```
-
-## Si algo falla
-
-| Síntoma | Solución |
-|---|---|
-| La lista muestra «Sin conexión» | Falta `npm run api`, o se arrancó la web sin `npm run web` (usa el proxy). |
-| `401` al consultar | Token mal escrito: pulse «Cerrar turno» y vuelva a entrar. |
-| Error al compilar | Revise que el archivo esté completo y en la ruta indicada. |

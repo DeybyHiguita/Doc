@@ -81,12 +81,12 @@ La telemetría de las tabletas registra los últimos dígitos del documento y el
 | Causa | Prevención | Dónde | Verificación |
 |---|---|---|---|
 | Consulta pesada | Solo los campos del contrato: ≈ 326 bytes por solicitud (134 KB las 412; 20 KB con Brotli) | `Contratos.cs`, `Program.cs` | `RendimientoTests`: 412 elementos y p95 ≤ 300 ms |
-| Reintento que amplifica | Una consulta a la vez, 5 s después de terminar; ante fallos espera 10, 20 y 30 s con variación; nada con la pestaña oculta | `lista-solicitudes.ts` | `lista-solicitudes.spec.ts` |
+| Reintento que amplifica | Una consulta a la vez, 5 s después de terminar; ante fallos espera 10, 20 y 30 s con variación; nada con la pestaña oculta | `seguimiento-vuelo.ts` | `lista-solicitudes.spec.ts` |
 | Trabajo ya abandonado | La consulta se cancela si el cliente desiste (`CancellationToken`) | `ConsultarSolicitudes.cs` | Solo revisión de código |
 | Registro duplicado | Índice único; un reenvío idéntico devuelve el mismo `id` | `Configuraciones.cs`, `RegistrarSolicitud.cs` | Pruebas de reenvío y de 10 envíos simultáneos |
-| Límite de 3 s | 10 s en el cliente, muy por encima del p95 | `solicitudes-api.ts` | Solo revisión de código |
+| Límite de 3 s | 10 s en el cliente, muy por encima del p95 | `solicitudes-http.ts` | Solo revisión de código |
 | Mensaje erróneo y doble envío | «No sabemos si se guardó… puede reintentar sin duplicarla»; no hay dos envíos a la vez | `formulario-solicitud.ts` | Prueba «si la red falla…» |
-| Pantalla vacía al fallar | Se conserva la última lista y se avisa | `lista-solicitudes.ts` | `lista-solicitudes.spec.ts` |
+| Pantalla vacía al fallar | Se conserva la última lista y se avisa | `seguimiento-vuelo.ts` | `lista-solicitudes.spec.ts` |
 | Datos en registros | El servidor no registra datos del pasajero | `SolicitudesEndpoints.cs`, `ManejadorExcepciones.cs` | `PrivacidadTests` |
 
 **No cubierto:** no hay límite de peticiones en el servidor, métricas ni alertas (ver `RIESGOS.md`).

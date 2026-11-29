@@ -1,105 +1,10 @@
 # Parte 3 paso a paso: incidente, riesgos y extensión
 
-Tiempo: unos 8 minutos. Todo en la terminal PowerShell, desde la raíz `asistencia`.
+Tiempo: unos 6 minutos. Hágala después de la guía 2. Todo en la terminal PowerShell, desde la raíz `asistencia`.
 
 **Para copiar un documento:** abra esta guía con vista previa (`Ctrl+Shift+V`) y use el botón de copiar del bloque; pega el documento completo.
 
-## Paso 1. Prueba de la actualización de la lista
-
-Respalda lo que `INCIDENTE.md` afirma sobre el cliente: nunca dos consultas a la vez, espera creciente ante fallos y la lista no se borra.
-
-**Crear archivos** (ejecute una sola vez):
-
-```powershell
-$archivos = "web/src/app/lista-solicitudes.spec.ts"
-New-Item -ItemType File -Force -Path $archivos | Out-Null
-code $archivos
-```
-
-Pegue en cada archivo su contenido y guarde.
-
-#### Archivo: `web/src/app/lista-solicitudes.spec.ts`
-
-```ts
-import { provideHttpClient } from '@angular/common/http';
-import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { vi } from 'vitest';
-import { ListaSolicitudes } from './lista-solicitudes';
-
-const URL = '/api/v1/vuelos/AN8120/solicitudes-asistencia';
-const SOLICITUD = {
-  id: 'SA-1', codigoVuelo: 'AN8120', estado: 'CONFIRMADA', registradaEn: '2026-11-28T10:00:00-05:00',
-  pasajero: { nombreCompleto: 'Liam', documentoEnmascarado: 'PA •••••7731' },
-  codigoServicio: 'BLND', acompanante: false, observaciones: '',
-};
-
-describe('Actualización de la lista (evita repetir el incidente)', () => {
-  let http: HttpTestingController;
-  let fixture: ComponentFixture<ListaSolicitudes>;
-  const avanzar = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.spyOn(Math, 'random').mockReturnValue(0.5); // sin variación: esperas exactas
-    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
-    http = TestBed.inject(HttpTestingController);
-    fixture = TestBed.createComponent(ListaSolicitudes);
-    fixture.componentRef.setInput('vuelo', 'AN8120');
-    fixture.detectChanges();
-  });
-
-  afterEach(() => {
-    fixture.destroy();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
-
-  it('no consulta mientras hay una consulta en curso y espera 5 s después de terminar', async () => {
-    const primera = http.expectOne(URL);
-    await avanzar(60_000);
-    http.expectNone(URL);
-
-    primera.flush({ elementos: [] });
-    await avanzar(4_999);
-    http.expectNone(URL);
-    await avanzar(1);
-    expect(http.match(URL).length).toBe(1);
-  });
-
-  it('ante fallos espera cada vez más (hasta 30 s) y conserva la última lista', async () => {
-    http.expectOne(URL).flush({ elementos: [SOLICITUD] });
-    await avanzar(5_000);
-
-    for (const espera of [10_000, 20_000, 30_000, 30_000]) {
-      http.expectOne(URL).error(new ProgressEvent('error'));
-      await avanzar(espera - 1);
-      http.expectNone(URL);
-      await avanzar(1);
-    }
-
-    fixture.detectChanges();
-    const pantalla = fixture.nativeElement as HTMLElement;
-    expect(pantalla.textContent).toContain('SA-1');
-    expect(pantalla.textContent).toContain('Sin conexión');
-    expect(http.match(URL).length).toBe(1);
-  });
-});
-```
-
-
-```powershell
-npm --prefix web test
-```
-
-Deben pasar **37** pruebas.
-
-```powershell
-git add .
-git commit -m "test(web): actualizacion de la lista sin solapar y con espera creciente"
-```
-
-## Paso 2. Análisis del incidente
+## Paso 1. Análisis del incidente
 
 **Crear archivos** (ejecute una sola vez):
 
@@ -197,12 +102,12 @@ La telemetría de las tabletas registra los últimos dígitos del documento y el
 | Causa | Prevención | Dónde | Verificación |
 |---|---|---|---|
 | Consulta pesada | Solo los campos del contrato: ≈ 326 bytes por solicitud (134 KB las 412; 20 KB con Brotli) | `Contratos.cs`, `Program.cs` | `RendimientoTests`: 412 elementos y p95 ≤ 300 ms |
-| Reintento que amplifica | Una consulta a la vez, 5 s después de terminar; ante fallos espera 10, 20 y 30 s con variación; nada con la pestaña oculta | `lista-solicitudes.ts` | `lista-solicitudes.spec.ts` |
+| Reintento que amplifica | Una consulta a la vez, 5 s después de terminar; ante fallos espera 10, 20 y 30 s con variación; nada con la pestaña oculta | `seguimiento-vuelo.ts` | `lista-solicitudes.spec.ts` |
 | Trabajo ya abandonado | La consulta se cancela si el cliente desiste (`CancellationToken`) | `ConsultarSolicitudes.cs` | Solo revisión de código |
 | Registro duplicado | Índice único; un reenvío idéntico devuelve el mismo `id` | `Configuraciones.cs`, `RegistrarSolicitud.cs` | Pruebas de reenvío y de 10 envíos simultáneos |
-| Límite de 3 s | 10 s en el cliente, muy por encima del p95 | `solicitudes-api.ts` | Solo revisión de código |
+| Límite de 3 s | 10 s en el cliente, muy por encima del p95 | `solicitudes-http.ts` | Solo revisión de código |
 | Mensaje erróneo y doble envío | «No sabemos si se guardó… puede reintentar sin duplicarla»; no hay dos envíos a la vez | `formulario-solicitud.ts` | Prueba «si la red falla…» |
-| Pantalla vacía al fallar | Se conserva la última lista y se avisa | `lista-solicitudes.ts` | `lista-solicitudes.spec.ts` |
+| Pantalla vacía al fallar | Se conserva la última lista y se avisa | `seguimiento-vuelo.ts` | `lista-solicitudes.spec.ts` |
 | Datos en registros | El servidor no registra datos del pasajero | `SolicitudesEndpoints.cs`, `ManejadorExcepciones.cs` | `PrivacidadTests` |
 
 **No cubierto:** no hay límite de peticiones en el servidor, métricas ni alertas (ver `RIESGOS.md`).
@@ -214,7 +119,7 @@ git add INCIDENTE.md
 git commit -m "docs: analisis del incidente del tablero piloto"
 ```
 
-## Paso 3. Riesgos
+## Paso 2. Riesgos
 
 **Crear archivos** (ejecute una sola vez):
 
@@ -259,7 +164,7 @@ git add RIESGOS.md
 git commit -m "docs: riesgos tecnicos del corte"
 ```
 
-## Paso 4. Guía de extensión
+## Paso 3. Guía de extensión
 
 **Crear archivos** (ejecute una sola vez):
 
@@ -489,55 +394,73 @@ private static async Task<IResult> CancelarAsync(
 }
 ```
 
-## 5. Pantalla
+## 5. Pantalla (de adentro hacia afuera)
 
-`modelo.ts`: `estado: 'CONFIRMADA' | 'MEJOR_ESFUERZO' | 'CANCELADA';`
+`domain/solicitud.ts`: `estado: 'CONFIRMADA' | 'MEJOR_ESFUERZO' | 'CANCELADA';`
 
-`solicitudes-api.ts`:
+`domain/puertos.ts`, dentro de `SolicitudesRepositorio`:
 
 ```ts
-cancelar(vuelo: string, id: string) {
-  return this.http.post<Solicitud>(`${this.ruta(vuelo)}/${encodeURIComponent(id)}/cancelacion`, null, {
-    timeout: TIEMPO_LIMITE_MS,
-  });
+abstract cancelar(vuelo: string, id: string): Observable<Solicitud>;
+```
+
+`infrastructure/solicitudes-http.ts`:
+
+```ts
+cancelar(vuelo: string, id: string): Observable<Solicitud> {
+  return this.http
+    .post<Solicitud>(`${this.ruta(vuelo)}/${encodeURIComponent(id)}/cancelacion`, null, { timeout: TIEMPO_LIMITE_MS })
+    .pipe(catchError((error: unknown) => throwError(() => aFallo(error))));
 }
 ```
 
-`lista-solicitudes.ts` (importe además `firstValueFrom` de `rxjs`):
+`application/seguimiento-vuelo.ts` (importe además `firstValueFrom` de `rxjs`):
 
 ```ts
-protected readonly cancelando = signal<string | null>(null);
-protected readonly aviso = signal('');
+readonly cancelando = signal<string | null>(null);
+readonly aviso = signal('');
 
-protected async cancelar(solicitud: Solicitud, mensaje: HTMLElement): Promise<void> {
-  if (this.cancelando() || !confirm(`¿Cancelar la solicitud ${solicitud.id}?`)) {
+/** Cancela y refresca. Repetirlo es seguro. */
+async cancelar(vuelo: string, id: string): Promise<void> {
+  if (this.cancelando()) {
     return;
   }
 
-  this.cancelando.set(solicitud.id);
+  this.cancelando.set(id);
   try {
-    await firstValueFrom(this.api.cancelar(this.vuelo(), solicitud.id));
-    this.aviso.set(`Solicitud ${solicitud.id} cancelada.`);
+    await firstValueFrom(this.solicitudes.cancelar(vuelo, id));
+    this.aviso.set(`Solicitud ${id} cancelada.`);
     this.actualizar();
   } catch (error) {
-    const respuesta = error instanceof HttpErrorResponse ? error : null;
-    if (respuesta?.status === 401) {
-      this.sesion.vencer();
+    const fallo = error instanceof FalloSolicitudes ? error : null;
+    if (fallo?.tipo === 'sinSesion') {
+      this.turno.vencer();
       return;
     }
     this.aviso.set(
-      !respuesta || respuesta.status === 0 || respuesta.status >= 500
-        ? `No sabemos si ${solicitud.id} se canceló. Puede reintentar.`
-        : (respuesta.error as ErrorApi).mensaje,
+      !fallo || fallo.tipo === 'incierto' ? `No sabemos si ${id} se canceló. Puede reintentar.` : fallo.message,
     );
   } finally {
     this.cancelando.set(null);
   }
-  mensaje.focus(); // el botón desaparece: el foco no puede perderse
 }
 ```
 
-`lista-solicitudes.html`:
+`presentation/lista-solicitudes.ts`:
+
+```ts
+protected readonly cancelando = this.seguimiento.cancelando;
+protected readonly aviso = this.seguimiento.aviso;
+
+protected async cancelar(id: string, mensaje: HTMLElement): Promise<void> {
+  if (confirm(`¿Cancelar la solicitud ${id}?`)) {
+    await this.seguimiento.cancelar(this.vuelo(), id);
+    mensaje.focus(); // el botón desaparece: el foco no puede perderse
+  }
+}
+```
+
+`presentation/lista-solicitudes.html`:
 
 1. Antes de la tabla: `<p #mensaje role="status" tabindex="-1">{{ aviso() }}</p>`
 2. **Cuidado:** la columna Estado usa un `? :`. Cámbiela:
@@ -558,7 +481,7 @@ protected async cancelar(solicitud: Solicitud, mensaje: HTMLElement): Promise<vo
 <td>
   @if (s.estado !== 'CANCELADA') {
     <button type="button" class="secundario" [attr.aria-label]="'Cancelar solicitud ' + s.id"
-      [attr.aria-disabled]="cancelando() === s.id" (click)="cancelar(s, mensaje)">Cancelar</button>
+      [attr.aria-disabled]="cancelando() === s.id" (click)="cancelar(s.id, mensaje)">Cancelar</button>
   }
 </td>
 ```
@@ -587,11 +510,12 @@ git add GUIA-EXTENSION.md
 git commit -m "docs: guia para agregar la cancelacion"
 ```
 
-## Paso 5. Decisiones
+## Paso 4. Decisiones
 
-Copie de nuevo el `DECISIONES.md` que le entregué (ahora incluye D-22). Complete:
+Copie de nuevo el `DECISIONES.md` que le entregué (incluye la web hexagonal en D-37 y el repositorio único en D-40). Complete:
 
 - **Inicio**, **Fin de la Parte 1** y **Fin** (primera línea).
+- La revisión manual en navegador, al final de D-22.
 - En D-15, el p95 de su equipo: `dotnet test -c Release --filter Categoria=Rendimiento --logger "console;verbosity=detailed"`.
 
 ```powershell
@@ -599,7 +523,7 @@ git add DECISIONES.md
 git commit -m "docs: registro de decisiones final"
 ```
 
-## Paso 6. Verificar desde un clon limpio (como lo hará quien evalúa)
+## Paso 5. Verificar desde un clon limpio (como lo hará quien evalúa)
 
 <!-- manual -->
 ```powershell
@@ -611,7 +535,7 @@ npm --prefix web ci
 npm test
 ```
 
-Deben pasar **63** pruebas del servidor y **37** del cliente. Si `npm ci` falla con `edgesOut`, use `npx -y npm@11 ci` dentro de `web`.
+Deben pasar **63** pruebas del servidor y **40** del cliente. Si `npm ci` falla con `edgesOut`, use `npx -y npm@11 ci` dentro de `web`.
 
 <!-- manual -->
 ```powershell

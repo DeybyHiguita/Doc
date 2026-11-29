@@ -213,55 +213,73 @@ private static async Task<IResult> CancelarAsync(
 }
 ```
 
-## 5. Pantalla
+## 5. Pantalla (de adentro hacia afuera)
 
-`modelo.ts`: `estado: 'CONFIRMADA' | 'MEJOR_ESFUERZO' | 'CANCELADA';`
+`domain/solicitud.ts`: `estado: 'CONFIRMADA' | 'MEJOR_ESFUERZO' | 'CANCELADA';`
 
-`solicitudes-api.ts`:
+`domain/puertos.ts`, dentro de `SolicitudesRepositorio`:
 
 ```ts
-cancelar(vuelo: string, id: string) {
-  return this.http.post<Solicitud>(`${this.ruta(vuelo)}/${encodeURIComponent(id)}/cancelacion`, null, {
-    timeout: TIEMPO_LIMITE_MS,
-  });
+abstract cancelar(vuelo: string, id: string): Observable<Solicitud>;
+```
+
+`infrastructure/solicitudes-http.ts`:
+
+```ts
+cancelar(vuelo: string, id: string): Observable<Solicitud> {
+  return this.http
+    .post<Solicitud>(`${this.ruta(vuelo)}/${encodeURIComponent(id)}/cancelacion`, null, { timeout: TIEMPO_LIMITE_MS })
+    .pipe(catchError((error: unknown) => throwError(() => aFallo(error))));
 }
 ```
 
-`lista-solicitudes.ts` (importe además `firstValueFrom` de `rxjs`):
+`application/seguimiento-vuelo.ts` (importe además `firstValueFrom` de `rxjs`):
 
 ```ts
-protected readonly cancelando = signal<string | null>(null);
-protected readonly aviso = signal('');
+readonly cancelando = signal<string | null>(null);
+readonly aviso = signal('');
 
-protected async cancelar(solicitud: Solicitud, mensaje: HTMLElement): Promise<void> {
-  if (this.cancelando() || !confirm(`¿Cancelar la solicitud ${solicitud.id}?`)) {
+/** Cancela y refresca. Repetirlo es seguro. */
+async cancelar(vuelo: string, id: string): Promise<void> {
+  if (this.cancelando()) {
     return;
   }
 
-  this.cancelando.set(solicitud.id);
+  this.cancelando.set(id);
   try {
-    await firstValueFrom(this.api.cancelar(this.vuelo(), solicitud.id));
-    this.aviso.set(`Solicitud ${solicitud.id} cancelada.`);
+    await firstValueFrom(this.solicitudes.cancelar(vuelo, id));
+    this.aviso.set(`Solicitud ${id} cancelada.`);
     this.actualizar();
   } catch (error) {
-    const respuesta = error instanceof HttpErrorResponse ? error : null;
-    if (respuesta?.status === 401) {
-      this.sesion.vencer();
+    const fallo = error instanceof FalloSolicitudes ? error : null;
+    if (fallo?.tipo === 'sinSesion') {
+      this.turno.vencer();
       return;
     }
     this.aviso.set(
-      !respuesta || respuesta.status === 0 || respuesta.status >= 500
-        ? `No sabemos si ${solicitud.id} se canceló. Puede reintentar.`
-        : (respuesta.error as ErrorApi).mensaje,
+      !fallo || fallo.tipo === 'incierto' ? `No sabemos si ${id} se canceló. Puede reintentar.` : fallo.message,
     );
   } finally {
     this.cancelando.set(null);
   }
-  mensaje.focus(); // el botón desaparece: el foco no puede perderse
 }
 ```
 
-`lista-solicitudes.html`:
+`presentation/lista-solicitudes.ts`:
+
+```ts
+protected readonly cancelando = this.seguimiento.cancelando;
+protected readonly aviso = this.seguimiento.aviso;
+
+protected async cancelar(id: string, mensaje: HTMLElement): Promise<void> {
+  if (confirm(`¿Cancelar la solicitud ${id}?`)) {
+    await this.seguimiento.cancelar(this.vuelo(), id);
+    mensaje.focus(); // el botón desaparece: el foco no puede perderse
+  }
+}
+```
+
+`presentation/lista-solicitudes.html`:
 
 1. Antes de la tabla: `<p #mensaje role="status" tabindex="-1">{{ aviso() }}</p>`
 2. **Cuidado:** la columna Estado usa un `? :`. Cámbiela:
@@ -282,7 +300,7 @@ protected async cancelar(solicitud: Solicitud, mensaje: HTMLElement): Promise<vo
 <td>
   @if (s.estado !== 'CANCELADA') {
     <button type="button" class="secundario" [attr.aria-label]="'Cancelar solicitud ' + s.id"
-      [attr.aria-disabled]="cancelando() === s.id" (click)="cancelar(s, mensaje)">Cancelar</button>
+      [attr.aria-disabled]="cancelando() === s.id" (click)="cancelar(s.id, mensaje)">Cancelar</button>
   }
 </td>
 ```
