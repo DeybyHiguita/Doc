@@ -1,6 +1,8 @@
 # Guía Angular: Aprobaciones con el estilo de Puntos Dorados User
 
-Rediseño de `features/approver`: banner con Joy y contadores, pastillas de estado, solicitudes en tarjetas y ventanas emergentes como la de canje. Solo cambia el proyecto Angular; el API queda igual.
+Rediseño de `features/approver`: banner con Joy y contadores, pastillas de estado, la tabla con el estilo nuevo y ventanas emergentes como la de canje. Solo cambia el proyecto Angular; el API queda igual.
+
+> **Versión con tabla y menú ⋯.** Si ya había copiado una versión anterior, solo reemplace los tres archivos del **paso 2**.
 
 ## Qué cambia
 
@@ -9,13 +11,15 @@ Siguen funcionando igual: aprobar, rechazar, devolver (solo Cesantías), delegar
 | Antes | Ahora |
 |---|---|
 | Lista desplegable de estado y luego Buscar | Pastillas: al tocar una, consulta de inmediato (el API solo devuelve el estado pedido) |
-| Tabla, 10 por página | Tarjetas, 9 por página (3 columnas) |
+| Tabla con estilo propio | La misma tabla (mismas columnas, 10 por página) con el estilo nuevo |
+| Varios botones de ícono en cada fila | Un botón **⋯** que despliega las opciones |
 | Sin aviso de carga ni de error | Cargando, error con **Reintentar** y vacío con Joy |
 | — | Botón **Limpiar** y tecla Enter en el buscador |
 
 ## Antes de empezar
 
 - Debe existir el módulo de usuario de Puntos Dorados: `features/puntos-dorados/presentation/user/ui/_pd-user.scss` y `ui/joy-mascot/`.
+- El menú usa `@angular/cdk`, que el proyecto ya tiene instalado.
 - Haga un commit para poder volver atrás.
 - **¿Ya aplicó la guía de licencia por proceso electoral?** No se salte el paso 4b: si no, el detalle pierde la jornada y la validación del certificado.
 
@@ -55,7 +59,7 @@ No se tocan: `approver-page`, `action-modal.component.ts`, `application`, `domai
   }
 }
 
-/// Botones: .ap-btn, .ap-btn--gold y .ap-btn--danger
+/// Botones: .ap-btn y .ap-btn--gold
 @mixin buttons {
   .ap-btn {
     @include pd.pd-btn-outline;
@@ -67,16 +71,6 @@ No se tocan: `approver-page`, `action-modal.component.ts`, `application`, `domai
       @include pd.pd-btn-gold;
       padding: 0.55rem 1.1rem;
       font-size: 0.85rem;
-    }
-
-    &--danger {
-      border-color: #fecaca;
-      color: #b91c1c;
-
-      &:hover:not(:disabled) {
-        border-color: var(--pd-bad);
-        background: #fef2f2;
-      }
     }
   }
 }
@@ -373,6 +367,8 @@ Reemplace todo el contenido de cada archivo.
 ### 2.1 `approver-table/approver-table.component.ts`
 
 ```ts
+import { CdkMenu, CdkMenuItem, CdkMenuTrigger } from '@angular/cdk/menu';
+import { ConnectedPosition } from '@angular/cdk/overlay';
 import { DatePipe } from '@angular/common';
 import { Component, EventEmitter, inject, Input, OnChanges, Output, signal, SimpleChanges, ViewChild } from '@angular/core';
 import { ApproverFacade } from '@features/approver/application/approver.fecade';
@@ -401,7 +397,7 @@ interface StatusFilter {
 
 @Component({
   selector: 'app-approver-table-component',
-  imports: [DatePipe, ActionModalComponent, PaginationComponent, JoyMascotComponent],
+  imports: [DatePipe, CdkMenu, CdkMenuItem, CdkMenuTrigger, ActionModalComponent, PaginationComponent, JoyMascotComponent],
   templateUrl: './approver-table.component.html',
   styleUrls: ['./approver-table.component.scss'],
 })
@@ -417,6 +413,12 @@ export class ApproverTableComponent implements OnChanges {
     { value: HistorialState.Rechazada, label: 'Rechazadas', singular: 'rechazada', plural: 'rechazadas', icon: 'fa-circle-xmark' },
     { value: HistorialState.Devuelta, label: 'Devueltas', singular: 'devuelta', plural: 'devueltas', icon: 'fa-rotate-left' },
     { value: HistorialState.Creada, label: 'Creadas', singular: 'creada', plural: 'creadas', icon: 'fa-file-circle-plus' },
+  ];
+
+  /** El menú ⋯ abre hacia abajo, alineado a la derecha; si no cabe, hacia arriba. */
+  readonly menuPosition: ConnectedPosition[] = [
+    { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 4 },
+    { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
   ];
 
   readonly visual = requestVisual;
@@ -438,7 +440,7 @@ export class ApproverTableComponent implements OnChanges {
   solicitudesPaginadas = signal<ApproverRequest[]>([]);
 
   currentPage = 1;
-  pageSize = 9;
+  pageSize = 10;
   totalPages = 1;
 
   private ultimaConsulta = 0;
@@ -621,6 +623,11 @@ export class ApproverTableComponent implements OnChanges {
     this.filtroFechaInicio.set(undefined);
     this.filtroFechaFin.set(undefined);
     this.consultarSolicitudesConFiltros();
+  }
+
+  /** El menú no sigue a la fila cuando se desplaza la página, por eso se cierra. */
+  cerrarMenuAlDesplazar(trigger: CdkMenuTrigger): void {
+    document.addEventListener('scroll', () => trigger.close(), { capture: true, once: true });
   }
 
   puedeDevolver(item: ApproverRequest): boolean {
@@ -903,64 +910,68 @@ export class ApproverTableComponent implements OnChanges {
       </div>
     }
 
-    <!-- ── Solicitudes ──────────────────────────────────────────────── -->
-    <div class="ap-grid" [attr.aria-busy]="cargando()">
-      @if (cargando()) {
-        @for (placeholder of [1, 2, 3]; track placeholder) {
-          <div class="ap-card ap-card--skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
-        }
-      } @else {
-        @for (item of solicitudesPaginadas(); track item.requestId; let i = $index) {
-          <article class="ap-card" [style.--tone]="visual(item.type).tone" [style.--delay.ms]="i * 60">
-            <header class="ap-card__top">
-              <span class="ap-card__type">
-                <i class="fa-solid {{ visual(item.type).icon }}" aria-hidden="true"></i>
-                <span>{{ item.type }}</span>
-              </span>
-              <span class="ap-status" [class]="statusClass(item.statusLabel)">{{ item.statusLabel }}</span>
-            </header>
-
-            <div class="ap-card__person">
-              <span class="ap-card__avatar" aria-hidden="true">{{ initials(item.userName) }}</span>
-              <span class="ap-card__who">
-                <small>{{ item.category }}</small>
-                <strong>{{ item.userName }}</strong>
-              </span>
-            </div>
-
-            @if (item.observation) {
-              <blockquote class="ap-card__quote" [title]="item.observation">{{ item.observation }}</blockquote>
+    <!-- ── Tabla de solicitudes ─────────────────────────────────────── -->
+    @if (cargando() || totalResultados > 0) {
+      <div class="ap-table-wrap" [attr.aria-busy]="cargando()">
+        <table class="ap-table" aria-labelledby="ap-title">
+          <thead>
+            <tr>
+              <th scope="col">Categoría</th>
+              <th scope="col">Tipo</th>
+              <th scope="col">Nombre usuario</th>
+              <th scope="col">Fecha solicitud</th>
+              <th scope="col">Responsable</th>
+              <th scope="col">Observaciones</th>
+              <th scope="col">Estado</th>
+              <th scope="col" class="is-center">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            @if (cargando()) {
+              @for (placeholder of [1, 2, 3, 4, 5]; track placeholder) {
+                <tr class="ap-table__skeleton" aria-hidden="true">
+                  <td colspan="8"><span></span></td>
+                </tr>
+              }
+            } @else {
+              @for (item of solicitudesPaginadas(); track item.requestId) {
+                <tr>
+                  <td>{{ item.category }}</td>
+                  <td>
+                    <span class="ap-type" [style.--tone]="visual(item.type).tone">
+                      <i class="fa-solid {{ visual(item.type).icon }}" aria-hidden="true"></i>
+                      {{ item.type }}
+                    </span>
+                  </td>
+                  <td>
+                    <span class="ap-user">
+                      <span class="ap-user__avatar" aria-hidden="true">{{ initials(item.userName) }}</span>
+                      <strong>{{ item.userName }}</strong>
+                    </span>
+                  </td>
+                  <td class="is-nowrap">{{ item.creationAt | date: 'dd/MM/yyyy' }}</td>
+                  <td>{{ item.responsible }}</td>
+                  <td>
+                    <span class="ap-table__note" [title]="item.observation || ''">{{ item.observation || '—' }}</span>
+                  </td>
+                  <td>
+                    <span class="ap-status" [class]="statusClass(item.statusLabel)">{{ item.statusLabel }}</span>
+                  </td>
+                  <td class="is-center">
+                    <button type="button" class="ap-more" title="Opciones" #trigger="cdkMenuTriggerFor"
+                      [attr.aria-label]="'Opciones de la solicitud de ' + item.userName" [cdkMenuTriggerFor]="rowMenu"
+                      [cdkMenuTriggerData]="{ $implicit: item }" [cdkMenuPosition]="menuPosition"
+                      (cdkMenuOpened)="cerrarMenuAlDesplazar(trigger)">
+                      <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+                    </button>
+                  </td>
+                </tr>
+              }
             }
-
-            <div class="ap-card__meta">
-              <span><i class="fa-regular fa-clock" aria-hidden="true"></i> Solicitada el {{ item.creationAt | date: 'dd/MM/yyyy' }}</span>
-              <span><i class="fa-solid fa-user-tie" aria-hidden="true"></i> Responsable: {{ item.responsible }}</span>
-            </div>
-
-            <footer class="ap-card__actions">
-              <button type="button" class="ap-btn" title="Ver detalle" (click)="openHistoryModal(item)">
-                <i class="fa-solid fa-eye" aria-hidden="true"></i> Ver
-              </button>
-
-              @if (puedeDevolver(item)) {
-                <button type="button" class="ap-btn" (click)="openReturnModal(item)">
-                  <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Devolver
-                </button>
-              }
-
-              @if (item.statusLabel === historialState.Pendiente) {
-                <button type="button" class="ap-btn ap-btn--danger" (click)="openRejectModal(item)">
-                  <i class="fa-solid fa-xmark" aria-hidden="true"></i> Rechazar
-                </button>
-                <button type="button" class="ap-btn ap-btn--gold" (click)="aprobarSolicitud(item)">
-                  <i class="fa-solid fa-check" aria-hidden="true"></i> Aprobar
-                </button>
-              }
-            </footer>
-          </article>
-        }
-      }
-    </div>
+          </tbody>
+        </table>
+      </div>
+    }
 
     @if (!cargando() && !errorCarga() && totalResultados === 0) {
       <div class="ap-empty">
@@ -982,6 +993,34 @@ export class ApproverTableComponent implements OnChanges {
     }
   </div>
 </section>
+
+<!-- ── Opciones de cada fila (botón ⋯) ──────────────────────────────── -->
+<ng-template #rowMenu let-item>
+  <div class="ap-menu" cdkMenu>
+    <button type="button" class="ap-menu__item" cdkMenuItem (cdkMenuItemTriggered)="openHistoryModal(item)">
+      <i class="fa-solid fa-eye" aria-hidden="true"></i> Ver detalle
+    </button>
+
+    @if (item.statusLabel === historialState.Pendiente) {
+      <button type="button" class="ap-menu__item" cdkMenuItem (cdkMenuItemTriggered)="aprobarSolicitud(item)">
+        <i class="fa-solid fa-check" aria-hidden="true"></i> Aprobar
+      </button>
+    }
+
+    @if (puedeDevolver(item)) {
+      <button type="button" class="ap-menu__item" cdkMenuItem (cdkMenuItemTriggered)="openReturnModal(item)">
+        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Devolver
+      </button>
+    }
+
+    @if (item.statusLabel === historialState.Pendiente) {
+      <span class="ap-menu__divider" role="separator"></span>
+      <button type="button" class="ap-menu__item is-danger" cdkMenuItem (cdkMenuItemTriggered)="openRejectModal(item)">
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i> Rechazar
+      </button>
+    }
+  </div>
+</ng-template>
 
 <app-action-modal-component #actionModal [title]="modalTitle" (confirmed)="onActionConfirmed($event)">
 </app-action-modal-component>
@@ -1180,152 +1219,213 @@ export class ApproverTableComponent implements OnChanges {
   }
 }
 
-// ── Tarjetas ─────────────────────────────────────────────────────────
-.ap-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
-  gap: 1.1rem;
+// ── Tabla ────────────────────────────────────────────────────────────
+.ap-table-wrap {
+  overflow-x: auto; // en pantallas angostas la tabla se desplaza
+  border: 1px solid var(--pd-line);
+  border-radius: 16px;
+  box-shadow: var(--pd-shadow-sm);
 }
 
-.ap-card {
-  --tone: var(--pd-navy-2);
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  min-width: 0;
-  padding: 1.1rem;
-  border: 1px solid var(--pd-line);
-  border-left: 4px solid var(--tone);
-  border-radius: 18px;
-  background: var(--pd-surface);
-  box-shadow: var(--pd-shadow-sm);
-  animation: ap-rise 0.4s var(--pd-ease) both;
-  animation-delay: var(--delay, 0ms);
-  transition: transform 0.2s var(--pd-ease), box-shadow 0.2s ease;
+.ap-table {
+  width: 100%;
+  min-width: 52rem;
+  border-collapse: collapse;
+  font-size: 0.8rem;
 
-  &:hover {
-    transform: translateY(-3px);
-    box-shadow: 0 16px 34px rgb(31 52 110 / 0.16);
-  }
+  th,
+  td {
+    padding: 0.7rem 0.45rem;
+    text-align: left;
+    vertical-align: middle;
 
-  &__top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-  }
-
-  &__type {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    min-width: 0;
-    padding: 0.3rem 0.8rem;
-    border-radius: 12px;
-    background: color-mix(in srgb, var(--tone) 14%, #fff);
-    color: color-mix(in srgb, var(--tone) 55%, #1b2438);
-    font-size: 0.75rem;
-    font-weight: 700;
-
-    i {
-      color: var(--tone);
+    &:first-child {
+      padding-left: 1rem;
     }
 
-    span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+    &:last-child {
+      padding-right: 1rem;
     }
   }
 
-  &__person {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
+  th {
+    border-bottom: 2px solid var(--pd-gold);
+    background: var(--pd-gold-soft);
+    color: var(--pd-navy);
+    font-size: 0.66rem;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
   }
 
-  &__avatar {
-    @include ap.avatar(3.1rem);
-    box-shadow: var(--pd-shadow-sm);
+  th.is-center,
+  td.is-center {
+    width: 1%; // la columna de acciones ocupa solo lo necesario
+    text-align: center;
   }
 
-  &__who {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
+  tbody tr {
+    transition: background-color 0.15s ease;
 
-    small {
-      color: var(--pd-muted);
-      font-size: 0.72rem;
-      font-weight: 600;
+    & + tr {
+      border-top: 1px solid var(--pd-line);
     }
 
-    strong {
-      color: var(--pd-navy);
-      font-size: 0.95rem;
-      line-height: 1.25;
-      overflow-wrap: anywhere;
+    &:hover {
+      background: #fffbeb;
     }
   }
 
-  &__quote {
+  td.is-nowrap {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__note {
     display: -webkit-box;
-    margin: 0;
+    min-width: 6rem;
+    max-width: 15rem;
     overflow: hidden;
-    color: #34476f;
-    font-size: 0.88rem;
-    font-style: italic;
-    line-height: 1.5;
+    color: var(--pd-muted);
     overflow-wrap: anywhere;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
+    -webkit-line-clamp: 2;
   }
 
-  &__meta {
+  &__skeleton span {
+    display: block;
+    height: 1.9rem;
+    border-radius: 8px;
+    background: linear-gradient(90deg, #eef2fa 25%, #f8faff 50%, #eef2fa 75%);
+    background-size: 200% 100%;
+    animation: ap-shimmer 1.2s linear infinite;
+  }
+}
+
+.ap-type {
+  --tone: var(--pd-navy-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tone) 12%, #fff);
+  color: color-mix(in srgb, var(--tone) 55%, #1b2438);
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.25;
+
+  i {
+    color: var(--tone);
+  }
+}
+
+.ap-user {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 10.5rem;
+
+  &__avatar {
+    @include ap.avatar(2.1rem);
+    border-radius: 10px;
+    font-size: 0.72rem;
+  }
+
+  strong {
+    color: var(--pd-navy);
+    font-weight: 700;
+    line-height: 1.25;
+  }
+}
+
+// Botón ⋯ de cada fila.
+.ap-more {
+  @include ap.focus-ring;
+  display: inline-grid;
+  place-items: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  border: 1px solid var(--pd-line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--pd-navy);
+  font-size: 1rem;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+
+  &:hover {
+    border-color: var(--pd-gold);
+    background: var(--pd-gold-soft);
+  }
+
+  &[aria-expanded='true'] {
+    border-color: var(--pd-gold);
+    background: var(--pd-gold);
+    box-shadow: 0 6px 16px rgb(255 198 26 / 0.45);
+  }
+}
+
+// El menú se dibuja fuera del componente: necesita sus propias variables y fuente.
+.ap-menu {
+  @include ap.host;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 12rem;
+  padding: 0.4rem;
+  border: 1px solid var(--pd-line);
+  border-radius: 14px;
+  background: var(--pd-surface);
+  box-shadow: 0 18px 40px rgb(15 30 68 / 0.22);
+  animation: ap-menu-in 0.16s var(--pd-ease) both;
+
+  &__item {
     display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    margin-top: auto;
-    color: var(--pd-muted);
-    font-size: 0.78rem;
+    align-items: center;
+    gap: 0.65rem;
+    width: 100%;
+    padding: 0.55rem 0.75rem;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--pd-ink);
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 700;
+    text-align: left;
+    cursor: pointer;
 
     i {
       width: 1.1rem;
+      color: var(--pd-gold-deep);
       text-align: center;
     }
-  }
 
-  &__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    padding-top: 0.85rem;
-    border-top: 1px dashed var(--pd-line);
-
-    .ap-btn {
-      flex: 1 1 auto;
-      padding-inline: 0.7rem;
+    &:hover,
+    &:focus-visible {
+      background: var(--pd-gold-soft);
+      outline: none;
     }
-  }
 
-  &--skeleton {
-    min-height: 15rem;
-    border-left-color: var(--pd-line);
+    &.is-danger {
+      color: #b91c1c;
 
-    span {
-      display: block;
-      height: 1rem;
-      border-radius: 8px;
-      background: linear-gradient(90deg, #eef2fa 25%, #f8faff 50%, #eef2fa 75%);
-      background-size: 200% 100%;
-      animation: ap-shimmer 1.2s linear infinite;
+      i {
+        color: #b91c1c;
+      }
 
-      &:first-child {
-        width: 50%;
-        height: 2rem;
+      &:hover,
+      &:focus-visible {
+        background: #fef2f2;
       }
     }
+  }
+
+  &__divider {
+    height: 1px;
+    margin: 0.2rem 0.4rem;
+    background: var(--pd-line);
   }
 }
 
@@ -1356,10 +1456,10 @@ export class ApproverTableComponent implements OnChanges {
   }
 }
 
-@keyframes ap-rise {
+@keyframes ap-menu-in {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(-4px);
   }
 }
 
@@ -1370,12 +1470,12 @@ export class ApproverTableComponent implements OnChanges {
 }
 
 @include pd.pd-reduced-motion {
-  .ap-card {
-    animation: none;
+  .ap-table tbody tr {
     transition: none;
   }
 
-  .ap-card--skeleton span {
+  .ap-table__skeleton span,
+  .ap-menu {
     animation: none;
   }
 }
@@ -2410,12 +2510,12 @@ En `/approvers`:
 1. El banner saluda con Joy y muestra cuántas pendientes hay y de cuántas personas.
 2. Cada pastilla de estado consulta y marca la elegida.
 3. Buscar por nombre y por fechas filtra; **Limpiar** vuelve a la lista completa.
-4. **Ver** abre el detalle y los adjuntos se abren en otra pestaña.
-5. **Aprobar**, **Rechazar** y, en Cesantías, **Devolver** actualizan la lista.
+4. El botón **⋯** de cada fila muestra las opciones. Se cierra al elegir una, al hacer clic afuera, al desplazar la página o con Esc.
+5. **Ver detalle** abre la solicitud y los adjuntos se abren en otra pestaña. **Aprobar**, **Rechazar** y, en Cesantías, **Devolver** actualizan la lista. Si la solicitud ya no está pendiente, el menú solo ofrece lo que aplica.
 6. **Delegar aprobación** carga los usuarios, marca los ya delegados y guarda.
 7. **Reporte** descarga el Excel.
 8. Con un usuario sin rol de C&B no aparece **Dashboard C&B**.
-9. En celular las tarjetas quedan en una columna y Joy se oculta del banner.
+9. En celular la tabla se desplaza hacia los lados y Joy se oculta del banner.
 
 ## Opcional: dos errores que ya existían
 
